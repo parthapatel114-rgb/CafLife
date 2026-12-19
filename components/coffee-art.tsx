@@ -1,49 +1,103 @@
 import { useId } from "react";
-import { Coffee, Leaf, Milk, CupSoda, Zap, GlassWater } from "lucide-react";
+import { CupSoda, Zap, GlassWater } from "lucide-react";
 import type { Favorite } from "@/lib/model";
 
 export function DrinkIcon({ drink }: { drink: Favorite }) {
   const type = drink.category ?? "Coffee";
-  const Icon =
-    type === "Tea"
-      ? Leaf
-      : type === "Soda"
-        ? CupSoda
-        : type === "Energy drink"
-          ? Zap
-          : type === "Coffee"
-            ? /milk|latte/i.test(drink.name)
-              ? Milk
-              : Coffee
-            : GlassWater;
+  const tea = type === "Tea",
+    shot = /espresso/i.test(drink.name),
+    green = /green|matcha/i.test(drink.name);
+  if (!tea && type !== "Coffee") {
+    const Icon = type === "Soda" ? CupSoda : type === "Energy drink" ? Zap : GlassWater;
+    return (
+      <span aria-hidden="true" className="drink-icon">
+        <Icon size={22} />
+      </span>
+    );
+  }
   return (
-    <span aria-hidden="true" className="drink-icon" data-kind={type}>
-      <Icon size={20} strokeWidth={1.8} />
-    </span>
+    <svg viewBox="0 0 52 48" className="drink-art" aria-hidden="true">
+      <ellipse cx="25" cy="42" rx="21" ry="4" fill="#594832" opacity=".12" />
+      <path d="M3 37q23 10 45 0Q26 54 3 37Z" fill={tea ? "#a4c6b6" : "#c7b5a4"} />
+      <ellipse
+        cx="25"
+        cy="37"
+        rx="22"
+        ry="4"
+        fill={tea ? "#d3e6d5" : "#eee4da"}
+        stroke={tea ? "#85a89d" : "#bfae9c"}
+      />
+      <g transform={shot ? "translate(4 9) scale(.82)" : undefined}>
+        <path
+          d="M38 18c16-4 11 12-2 12"
+          fill="none"
+          stroke={tea ? "#6d9188" : "#a8947d"}
+          strokeWidth="4"
+        />
+        <path
+          d="M6 15 Q6 39 23 39 Q40 39 40 15Z"
+          fill={tea ? "#86b6a8" : shot ? "#bc8261" : "#ceaf91"}
+          stroke={tea ? "#598978" : "#95745b"}
+          strokeWidth="1.15"
+        />
+        <path
+          d="M7 15 Q10 35 21 38 Q29 39 34 33 Q25 34 24 16Z"
+          fill={tea ? "#cee2cf" : shot ? "#f2d2ad" : "#f4e1c9"}
+        />
+        <ellipse
+          cx="23"
+          cy="15"
+          rx="17"
+          ry="6"
+          fill={green ? "#a0b451" : tea ? "#b9682a" : "#6e361a"}
+          stroke={tea ? "#deeddf" : "#fff3df"}
+          strokeWidth="2.4"
+        />
+        <path
+          d="M10 15q6-7 24-2"
+          stroke={tea ? "#ebdd94" : "#ce8144"}
+          strokeWidth="2"
+          fill="none"
+        />
+        <path
+          d="M13 22q2 7 4 8"
+          fill="none"
+          stroke="#fff"
+          opacity=".85"
+          strokeLinecap="round"
+          strokeWidth="2"
+        />
+      </g>
+      {tea ? (
+        <>
+          <path d="M28 14q11 4 9 11" fill="none" stroke="#584f3c" />
+          <path d="m34 24 5 1-1 7-6-1Z" fill="#fff1d4" stroke="#817b56" />
+        </>
+      ) : (
+        !shot && (
+          <path
+            d="M16 8C11 4 19 4 17 1M24 7C20 3 27 3 25 0"
+            fill="none"
+            stroke="#9b8978"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        )
+      )}
+    </svg>
   );
 }
-
 export function Wordmark() {
   return (
     <span className="brand">
-      <svg viewBox="0 0 47 44" fill="none" aria-hidden="true">
-        <path d="M6 17h28v6a14 14 0 0 1-28 0z" fill="currentColor" />
-        <path
-          d="M33 19c14-4 12 12-2 12M4 40h32"
-          stroke="currentColor"
-          strokeWidth="3.4"
-          strokeLinecap="round"
-        />
-        <path
-          d="M15 13c-6-6 5-5 2-12 8 7-4 8-2 12M24 14c-4-6 6-6 3-12 7 7-3 7-3 12"
-          fill="currentColor"
-        />
+      <svg viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
+        <path d="M3 18C3 8 12 2 25 3c-6 3-7 8-8 13C15 23 11 25 5 26Q3 23 3 18Z" />
+        <path d="M8 30c7-3 11-6 13-14C23 9 26 6 31 5c9 10 6 22-2 28-7 5-15 4-21-3Z" />
       </svg>
       CafLife
     </span>
   );
 }
-
 // Original café landscape. Inline paths stay crisp offline and scale with the type.
 export function CoffeeArt({ compact = false }: { compact?: boolean }) {
   const id = useId().replaceAll(":", "");

@@ -104,7 +104,6 @@ export function ProfileForm({
       }}
     >
       <section>
-        <p className="eyebrow">01 / SLEEP</p>
         <h2>Sleep schedule</h2>
         <p className="section-description">
           Choose your usual bedtime so estimates can include overnight carryover.
@@ -124,24 +123,15 @@ export function ProfileForm({
           onChange={(v) => put("timezone", v)}
           options={timezoneOptions(p.timezone)}
         />
-        <p className="field-hint">
-          Used to group your journal days and calculate bedtime. Choose the city or region that
-          matches your local time.
-        </p>
+        <p className="field-hint">Journal dates and bedtime use this time zone.</p>
       </section>
       <section>
-        <p className="eyebrow">02 / PERSONAL TARGETS</p>
         <h2>Caffeine targets</h2>
         <p className="section-description">
-          All targets are optional. These are personal planning settings, not recommended doses.
-          Leave a field blank to skip it.
+          Optional personal limits. These are not recommended doses.
         </p>
         <div className="form-grid">
-          {numeric(
-            "dailyMax",
-            "Daily maximum · mg",
-            "Total caffeine consumed in a calendar day. Zero is allowed.",
-          )}
+          {numeric("dailyMax", "Daily maximum · mg", "Total consumed per day.")}
           {numeric(
             "bedtimeMax",
             "Bedtime ceiling · mg",
@@ -152,15 +142,10 @@ export function ProfileForm({
             "Preferred active minimum · mg",
             "Optional range for comparing scenarios.",
           )}
-          {numeric(
-            "activeMax",
-            "Preferred active maximum · mg",
-            "The app will not prompt you to consume more to reach this range.",
-          )}
+          {numeric("activeMax", "Preferred active maximum · mg", "Upper end of your range.")}
         </div>
       </section>
       <section>
-        <p className="eyebrow">03 / ABOUT YOU</p>
         <h2>Personal details</h2>
         <p className="section-description">
           These measurements are optional. Age and height do not change the caffeine estimate.
@@ -226,7 +211,6 @@ export function ProfileForm({
         </div>
       </section>
       <section>
-        <p className="eyebrow">04 / THE ESTIMATE</p>
         <h2>Caffeine half-life</h2>
         {numeric(
           "halfLife",
@@ -236,12 +220,12 @@ export function ProfileForm({
           24,
         )}
         <Choice
-          label="Appearance"
+          label="Profile default theme"
           value={p.theme}
           onChange={(v) => put("theme", v)}
           options={[
-            { value: "system", label: "Follow my phone" },
-            { value: "light", label: "White & coffee" },
+            { value: "system", label: "Follow device" },
+            { value: "light", label: "White coffee" },
             { value: "dark", label: "Dark espresso" },
           ]}
         />

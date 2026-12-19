@@ -1,5 +1,13 @@
+import localFont from "next/font/local";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./appearance.css";
+const geist = localFont({
+  src: "./geist-latin.woff2",
+  variable: "--geist",
+  weight: "100 900",
+  display: "swap",
+});
 export const metadata: Metadata = {
   title: "CafLife",
   description: "Track caffeine levels over time.",
@@ -11,11 +19,11 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#4b2d20",
+  themeColor: "#faf8f5",
 };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={geist.variable}>
       <body>{children}</body>
     </html>
   );

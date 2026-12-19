@@ -186,6 +186,7 @@ test("A callback with no local verifier offers a visible sign-in retry", async (
 });
 test("Undo is cleared when leaving a journal", async (t) => {
   const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  await page.locator('summary[aria-label^="Actions for"]').first().click();
   await page.locator('[aria-label^="Delete "]').first().click();
   await button("Undo").waitFor();
   await button("Exit preview").click();
@@ -223,7 +224,7 @@ test("A different calendar date from build time hydrates cleanly", async (t) => 
 });
 test("Custom drinks can be logged without creating a favorite on a narrow screen", async (t) => {
   const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
-  await button("Log caffeine").click();
+  await button("Log drink").click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Test drink");
   await dialog.getByLabel("Serving size").fill("One cup");
@@ -258,7 +259,7 @@ test("New account first pulls, onboards, and saves a drink under the same owner"
   assert.ok(pulls() > 0);
   await button("Save my preferences").click();
   await page.getByText("All changes saved", { exact: true }).waitFor();
-  await button("Log caffeine").click();
+  await button("Log drink").click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("New account coffee");
   await dialog.getByLabel("Serving size").fill("Cup");
@@ -315,7 +316,7 @@ test("Dashboard starts below the header and logging is visible without scrolling
   for (const width of [320, 390, 768, 960, 1360]) {
     await page.setViewportSize({ width, height: 780 });
     const header = await page.locator(".topbar").boundingBox();
-    const log = await button("Log caffeine").boundingBox();
+    const log = await button("Log drink").boundingBox();
     assert.ok(
       log.y >= header.y + header.height && log.y + log.height < 700,
       "Log button location at " + width,
@@ -340,7 +341,8 @@ test("Logging a plan clears the extra forecast and adds the dose once", async (t
   await button("I drank this").click();
   await button("Log drink").click();
   await page.getByText("Planned drink added to your journal.").waitFor();
-  assert.equal(await button("I drank this").isDisabled(), true);
+  assert.equal(await button("I drank this").count(), 0);
+  await button("Espresso").waitFor();
   assert.equal(await page.locator(".chart-legend").count(), 0);
   await page.getByRole("tab", { name: "Today" }).click();
   assert.equal(parseInt(await total.textContent()), initial + 63);
@@ -369,4 +371,74 @@ test("Quick logging prefills a reviewable entry and History preserves over-limit
   await page.locator(".bar-list button").first().click();
   await button("Back to today").waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id), "history-day");
+});
+test("Themes save independently, round-trip via JSON and survive a reload", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  const settings = () => page.getByRole("tab", { name: "Settings" }).click();
+  await settings();
+  const input = page.locator('input[aria-label="Theme JSON"]');
+  const color = () =>
+    page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--primary").trim(),
+    );
+  await button("Dark espresso").click();
+  assert.equal(await color(), "#eabe95");
+  await button("New theme").click();
+  await page.getByLabel("Theme name").fill("Sea salt");
+  await page.getByLabel("Accent", { exact: true }).fill("#251e1a");
+  assert.ok(await button("Save & apply").isDisabled());
+  await button("Improve contrast").click();
+  await page.getByLabel("Accent", { exact: true }).fill("#ace");
+  await button("Save & apply").click();
+  await button("Sea salt").waitFor();
+  assert.equal(await color(), "#aaccee");
+  const downloading = page.waitForEvent("download");
+  await button("Export JSON").click();
+  const download = await downloading;
+  const json = JSON.parse(require("node:fs").readFileSync(await download.path(), "utf8"));
+  assert.equal(json.colors.accent, "#aaccee");
+  assert.deepEqual(Object.keys(json).sort(), ["colors", "mode", "name"]);
+  assert.equal(Object.keys(json.colors).length, 12);
+  await page.reload();
+  await button("Try sample").click();
+  await settings();
+  assert.equal(await button("Sea salt").getAttribute("aria-pressed"), "true");
+  await button("White coffee").click();
+  await input.setInputFiles({
+    name: "test.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(json)),
+  });
+  await page.getByText("Import theme", { exact: true }).waitFor();
+  await button("Save & apply").click();
+  await button("Sea salt (2)").waitFor();
+  await button("Edit theme").click();
+  await page.getByLabel("Theme name").fill("Sea glass");
+  await button("Save & apply").click();
+  await button("Sea glass").waitFor();
+  await button("Delete theme").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete theme" }).click();
+  assert.equal(await button("Sea glass").count(), 0);
+  assert.equal(await button("Sea salt").count(), 1);
+  await button("White coffee").click();
+  await input.setInputFiles({
+    name: "broken.json",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"name":"z","mode":"light","colors":{}}'),
+  });
+  await page.getByText(/colors.background/).waitFor();
+  assert.equal(await color(), "#71432c");
+});
+test("Mobile month view opens on the latest day and the chart supports keyboard inspection", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  const slider = page.getByRole("slider", { name: "Inspect a time in the chart" });
+  await slider.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator(".chart-inspector strong").innerText(), "4:05 PM");
+  await page.getByRole("tab", { name: "History" }).click();
+  await button("30 days").click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".long-period button[aria-pressed=true]");
+    return !!el && el.getBoundingClientRect().right <= innerWidth;
+  });
 });

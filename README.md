@@ -99,3 +99,11 @@ separately from website builds.
 - `tests/`: automated regression tests.
 
 Caffeine levels are estimates, not medical measurements.
+
+## Appearance
+
+Settings → Appearance offers White coffee and Dark espresso. Choose **New theme** to start from the current palette. Changing modes in the editor keeps a separate draft for each mode until you close it. **Save & apply** saves the visible mode. Select a custom palette to edit, export or delete it.
+
+Custom themes and the current override stay in this browser, scoped to the signed-in account. Guest and sample mode share a separate local library. **Use profile default** restores the synced light, dark or device preference. Export custom themes before clearing browser storage. Journal backups do not include them.
+
+Use **Export JSON** to get a starter file. **Import JSON** opens a preview and disambiguates duplicate names. Files use the [LearnHarness theme structure](https://github.com/amosblomqvist/learnharness/blob/main/docs/themes.md) and can be up to 32 KiB. Include a name of 1–48 characters, a mode of `light` or `dark`, and a `colors` object with all twelve keys. Colors accept `#RGB` or `#RRGGBB`. CafLife uses `bold` for numeric values, `italic` for the curve and `code` for the chart marker. The other keys are `background`, `surface`, `border`, `text`, `textMuted`, `accent`, `error`, `success` and `warning`. Low-contrast drafts require correction before saving. **Improve contrast** offers an adjustment where possible.

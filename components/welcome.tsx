@@ -22,14 +22,10 @@ export function Welcome({
     <>
       <section className="welcome">
         <div className="intro">
-          <p className="kicker">Personal caffeine tracker</p>
           <h1>
             How long does your <em>coffee last?</em>
           </h1>
-          <p>
-            Log your drinks, see how much caffeine is still active, and check what might be left at
-            bedtime.
-          </p>
+          <p>Track caffeine now and estimate what’s left at bedtime.</p>
           <div className="welcome-actions">
             {configured && (
               <Button className="primary" onClick={login} disabled={busy}>
@@ -42,7 +38,7 @@ export function Welcome({
           </div>
           <small>
             {configured
-              ? "No account needed for the sample. Changes are temporary."
+              ? "Try the sample without an account."
               : "Account sync is unavailable. You can still try the sample."}
           </small>
         </div>
@@ -51,7 +47,7 @@ export function Welcome({
       <section className="taster card" aria-labelledby="taster-title">
         <div>
           <h2 id="taster-title">Try an estimate</h2>
-          <p className="section-description">Choose one serving and move the slider.</p>
+
           <div className="drink-options">
             {presets.slice(0, 3).map((item) => (
               <button

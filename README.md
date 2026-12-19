@@ -21,9 +21,10 @@ they are not saved across reloads.
 ## Enable accounts and saved data
 
 1. Create or use your Supabase project.
-2. Apply `supabase/migrations/001_caffeine.sql` to a new database using the
-   Supabase SQL editor or your migration workflow. If it is already applied,
-   do not rerun it as a new migration.
+2. For a new database apply `supabase/migrations/001_caffeine.sql` followed by
+   `supabase/migrations/002_owned_sync.sql`. For an existing v1 deployment
+   apply only the second migration before updating the app. The original RPCs
+   remain available for older clients.
 3. Enable Google under Supabase Authentication providers and configure its
    Google OAuth credentials. Use the callback URL shown by Supabase in Google.
 4. Add `http://localhost:3100/` to Supabase Authentication's allowed redirect URLs.
@@ -43,6 +44,7 @@ local development. Offline use requires an initial online visit.
 ```sh
 npm run check   # Lint, TypeScript, and automated tests
 npm run build   # Production build
+npm run test:browser  # Chrome regression suite against the production build
 npm start      # Serve the production build locally
 ```
 
@@ -61,6 +63,27 @@ Use Node.js 24 and the default build/output settings. To enable accounts, set
 redeploy, and add the site's final HTTPS URL to Supabase's allowed redirect URLs.
 Set the Supabase Site URL to your production URL. Only allow preview URLs you trust
 if you also want Google sign-in on preview deployments.
+
+CafLife production uses `https://caf-life-flax.vercel.app/` for both Site URL
+and the exact Supabase redirect URL. Use the public domain from the beginning
+of sign-in. Google should redirect to the Supabase provider callback. Avoid
+using team-protected deployment addresses as the Site URL. Test cancellation
+and successful consent in a browser without a Vercel session.
+
+The app only opens onboarding once the initial sync confirms the profile is missing.
+Pending and rejected edits are retained locally by account across sign-out.
+Synced copies are cleared on sign-out. Settings offers a recovery export for
+records rejected by the database. Backups and recovery exports contain personal
+data and should be stored privately.
+
+The v2 RPC checks the journal owner and stores receipt metadata for retry
+detection. New deletions retain the row ID, type and revision for offline clients
+and clear the row payload. Historical v1 receipts and tombstones are left intact.
+Do not prune revisions without a full resync strategy for offline devices.
+
+The modeled peak of a single dose equals its label amount for every configured
+half-life. Version 1 profiles retain the legacy peakTime field for compatibility.
+Actual peak times on the planner are estimated from the drink timeline.
 
 Code deployments do not apply database migrations. Manage database changes
 separately from website builds.

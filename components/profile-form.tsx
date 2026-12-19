@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Choice } from "./fields";
 import { type Profile, validate } from "@/lib/model";
@@ -28,23 +28,44 @@ const timezoneOptions = (current: string) => {
 export function ProfileForm({
   profile,
   onSave,
+  revision = 0,
   onDone,
 }: {
   profile: Profile;
-  onSave: (p: Profile) => Promise<unknown>;
+  revision?: number;
+  onSave: (p: Profile, revision: number) => Promise<unknown>;
   onDone?: () => void;
 }) {
   const [p, setP] = useState(profile),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const put = (key: keyof Profile, v: any) => setP((x) => ({ ...x, [key]: v }));
-  const imperialHeight =
-    p.height === null
-      ? { feet: "", inches: "" }
-      : {
-          feet: String(Math.floor(p.height / 12)),
-          inches: String(Math.round((p.height % 12) * 10) / 10),
-        };
+  const [baseline, setBaseline] = useState({ profile, revision });
+  const [feet, setFeet] = useState(() =>
+    profile.height === null ? "" : String(Math.floor(profile.height / 12)),
+  );
+  const [inches, setInches] = useState(() =>
+    profile.height === null ? "" : String(Math.round((profile.height % 12) * 10) / 10),
+  );
+  const reset = (value: Profile) => {
+    setP(value);
+    setFeet(value.height === null ? "" : String(Math.floor(value.height / 12)));
+    setInches(value.height === null ? "" : String(Math.round((value.height % 12) * 10) / 10));
+  };
+  const different = JSON.stringify(profile) !== JSON.stringify(baseline.profile);
+  const dirty = JSON.stringify(p) !== JSON.stringify(baseline.profile);
+  const stale = different && dirty && JSON.stringify(p) !== JSON.stringify(profile);
+  useEffect(() => {
+    if (!stale && (different || baseline.revision !== revision)) {
+      if (different) reset(profile);
+      setBaseline({ profile, revision });
+    }
+  }, [different, stale, profile, revision, baseline.revision]);
+  const height = (ft: string, inch: string) => {
+    setFeet(ft);
+    setInches(inch);
+    put("height", ft === "" && inch === "" ? null : Number(ft) * 12 + Number(inch));
+  };
   const numeric = (key: keyof Profile, label: string, hint?: string, min = 0, max?: number) => (
     <Field
       key={key}
@@ -71,7 +92,8 @@ export function ProfileForm({
         }
         setBusy(true);
         try {
-          await onSave({ ...p, onboarded: true });
+          if (stale) throw Error("Review the updated preferences first.");
+          await onSave({ ...p, onboarded: true }, baseline.revision);
           setError("");
           onDone?.();
         } catch (e) {
@@ -148,21 +170,22 @@ export function ProfileForm({
           value={p.units}
           onChange={(v) => {
             const units = v as Profile["units"];
-            setP((x) => ({
-              ...x,
+            if (units === p.units) return;
+            reset({
+              ...p,
               units,
               height:
-                x.height === null
+                p.height === null
                   ? null
-                  : Math.round((units === "imperial" ? x.height / 2.54 : x.height * 2.54) * 10) /
+                  : Math.round((units === "imperial" ? p.height / 2.54 : p.height * 2.54) * 10) /
                     10,
               weight:
-                x.weight === null
+                p.weight === null
                   ? null
                   : Math.round(
-                      (units === "imperial" ? x.weight * 2.20462262 : x.weight / 2.20462262) * 10,
+                      (units === "imperial" ? p.weight * 2.20462262 : p.weight / 2.20462262) * 10,
                     ) / 10,
-            }));
+            });
           }}
           options={[
             { value: "metric", label: "Metric · cm, kg" },
@@ -181,13 +204,8 @@ export function ProfileForm({
                 min="0"
                 max="8"
                 step="1"
-                value={imperialHeight.feet}
-                onChange={(e) =>
-                  put(
-                    "height",
-                    Number(e.target.value || 0) * 12 + Number(imperialHeight.inches || 0),
-                  )
-                }
+                value={feet}
+                onChange={(e) => height(e.target.value, inches)}
               />
               <Field
                 label="Height · inches"
@@ -195,10 +213,8 @@ export function ProfileForm({
                 min="0"
                 max="11.9"
                 step="0.1"
-                value={imperialHeight.inches}
-                onChange={(e) =>
-                  put("height", Number(imperialHeight.feet || 0) * 12 + Number(e.target.value || 0))
-                }
+                value={inches}
+                onChange={(e) => height(feet, e.target.value)}
               />
             </div>
           )}
@@ -230,12 +246,33 @@ export function ProfileForm({
           ]}
         />
       </section>
+      {stale && (
+        <div className="notice" role="alert">
+          Your saved preferences changed while you were editing.
+          <Button
+            type="button"
+            onClick={() => {
+              reset(profile);
+              setBaseline({ profile, revision });
+            }}
+          >
+            Load saved values
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setBaseline({ profile, revision })}
+          >
+            Keep my draft
+          </Button>
+        </div>
+      )}
       {error && (
         <p role="alert" className="error">
           {error}
         </p>
       )}
-      <Button className="primary" type="submit" disabled={busy}>
+      <Button className="primary" type="submit" disabled={busy || stale}>
         {busy ? "Saving…" : "Save my preferences"}
       </Button>
     </form>

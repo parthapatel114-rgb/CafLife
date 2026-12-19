@@ -6,6 +6,7 @@ export type Profile = {
   weight: number | null;
   timezone: string;
   bedtime: string;
+  // Retained for compatibility with version 1 profiles. Peaks are calculated.
   peakTime: string;
   dailyMax: number | null;
   activeMin: number | null;
@@ -46,6 +47,7 @@ export type State = {
   records: RecordRow[];
   pending: Mutation[];
   cursor: number;
+  rejected?: Mutation[];
 };
 export const defaults = (): Profile => ({
   units: "metric",
@@ -64,17 +66,50 @@ export const defaults = (): Profile => ({
   onboarded: false,
   theme: "light",
 });
-export function doseAt(dose: number, elapsedHours: number, halfLife = 5) {
-  if (elapsedHours <= 0) return 0;
+function absorption(halfLife: number) {
   const ke = Math.LN2 / halfLife,
     ka = 4;
-  /* Normalize the delayed absorption curve so a dose's modeled peak represents its full labeled amount. */ return (
-    ((dose * 1.12 * ka) / (ka - ke)) * (Math.exp(-ke * elapsedHours) - Math.exp(-ka * elapsedHours))
-  );
+  const peak = Math.log(ka / ke) / (ka - ke);
+  const scale = 1 / (Math.exp(-ke * peak) - Math.exp(-ka * peak));
+  return (hours: number) =>
+    hours <= 0 ? 0 : scale * (Math.exp(-ke * hours) - Math.exp(-ka * hours));
+}
+export function doseAt(dose: number, elapsedHours: number, halfLife = 5) {
+  return dose * absorption(halfLife)(elapsedHours);
+}
+// Precompute each timestamp once. Old doses share two exponential tails,
+// so sampling a forecast costs O(entries + samples) after sorting.
+export function timeline(entries: Caffeine[], start: number, count: number, halfLife = 5) {
+  const step = 300000,
+    ke = Math.LN2 / halfLife,
+    ka = 4;
+  const peak = Math.log(ka / ke) / (ka - ke);
+  const scale = 1 / (Math.exp(-ke * peak) - Math.exp(-ka * peak));
+  const slow = Math.exp((-ke * step) / HOUR),
+    fast = Math.exp((-ka * step) / HOUR);
+  const doses = entries
+    .map((e) => ({ time: Date.parse(e.at), mg: e.quantity * e.perServing * scale }))
+    .sort((a, b) => a.time - b.time);
+  let i = 0,
+    remaining = 0,
+    absorbing = 0;
+  return Array.from({ length: count }, (_, j) => {
+    const time = start + j * step;
+    remaining *= slow;
+    absorbing *= fast;
+    while (i < doses.length && doses[i].time <= time) {
+      const dose = doses[i++],
+        age = (time - dose.time) / HOUR;
+      remaining += dose.mg * Math.exp(-ke * age);
+      absorbing += dose.mg * Math.exp(-ka * age);
+    }
+    return Math.max(0, remaining - absorbing);
+  });
 }
 export function amountAt(entries: Caffeine[], time: number, halfLife = 5) {
+  const fraction = absorption(halfLife);
   return entries.reduce(
-    (n, e) => n + doseAt(e.perServing * e.quantity, (time - Date.parse(e.at)) / HOUR, halfLife),
+    (n, e) => n + e.perServing * e.quantity * fraction((time - Date.parse(e.at)) / HOUR),
     0,
   );
 }
@@ -144,23 +179,43 @@ export function belowTime(
   if (target === null || target === 0) return null;
   let lastAbove = -1;
   const step = 300000;
-  for (let i = 0; i <= 864; i++)
-    if (amountAt(entries, now + i * step, halfLife) > target) lastAbove = i;
+  const values = timeline(entries, now, 865, halfLife);
+  for (let i = 0; i < values.length; i++) if (values[i] > target) lastAbove = i;
   if (lastAbove === 864) return null;
   return now + (lastAbove + 1) * step;
 }
 export function formatTime(t: number, zone: string) {
-  return formatter(zone, "display").format(Math.round(t / 300000) * 300000);
+  return formatter(zone, "display").format(t);
 }
 export function localInput(t: number) {
   const d = new Date(t);
   return new Date(t - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function timestamp(v: unknown) {
+  if (
+    typeof v !== "string" ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)$/.test(v)
+  )
+    return false;
+  const day = Date.parse(v.slice(0, 10) + "T00:00:00Z");
+  return (
+    Number.isFinite(Date.parse(v)) &&
+    Number.isFinite(day) &&
+    new Date(day).toISOString().slice(0, 10) === v.slice(0, 10)
+  );
 }
 export function validate(kind: Kind, data: any) {
   const finite = (v: any) => typeof v === "number" && Number.isFinite(v);
   const optional = (v: any) => v === null || (finite(v) && v >= 0 && v <= 100000);
   if (!data || typeof data !== "object") return false;
   if (kind === "profile") {
+    if (
+      typeof data.timezone !== "string" ||
+      !/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(data.timezone) ||
+      typeof data.bedtime !== "string" ||
+      typeof data.peakTime !== "string"
+    )
+      return false;
     try {
       new Intl.DateTimeFormat("en", { timeZone: data.timezone });
     } catch {
@@ -189,10 +244,13 @@ export function validate(kind: Kind, data: any) {
       data.rating <= 5 &&
       typeof data.note === "string" &&
       data.note.length <= 1000 &&
-      Number.isFinite(Date.parse(data.at))
+      timestamp(data.at)
     );
   if (kind === "caffeine" || kind === "favorite")
     return (
+      (data.category === undefined ||
+        ["Coffee", "Tea", "Energy drink", "Soda", "Other"].includes(data.category)) &&
+      (data.preset === undefined || typeof data.preset === "string") &&
       typeof data.name === "string" &&
       data.name.trim().length > 0 &&
       data.name.length <= 120 &&
@@ -202,10 +260,7 @@ export function validate(kind: Kind, data: any) {
       typeof data.serving === "string" &&
       data.serving.length <= 120 &&
       (kind === "favorite" ||
-        (finite(data.quantity) &&
-          data.quantity > 0 &&
-          data.quantity <= 100 &&
-          Number.isFinite(Date.parse(data.at))))
+        (finite(data.quantity) && data.quantity > 0 && data.quantity <= 100 && timestamp(data.at)))
     );
   return false;
 }

@@ -1,0 +1,231 @@
+// Run npm run build and npm run test:browser with Chrome installed.
+// Uses isolated browser contexts. Never sends journal data to Supabase.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { setTimeout: delay } = require("node:timers/promises");
+const { chromium } = require("playwright-core");
+const { randomUUID } = require("node:crypto");
+const port = 3187;
+const root = "http://localhost:" + port + "/";
+let server, browser;
+before(async () => {
+  const net = require("node:net");
+  await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(port, "127.0.0.1", () => probe.close(resolve));
+  });
+  server = spawn(
+    process.execPath,
+    [require.resolve("next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", String(port)],
+    {
+      env: {
+        ...process.env,
+        SUPABASE_URL: "",
+        SUPABASE_PUBLISHABLE_KEY: "",
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+      windowsHide: true,
+      stdio: "inherit",
+    },
+  );
+  for (let i = 0; i < 100; i++) {
+    if (server.exitCode !== null) throw Error("Local server exited. Build the app first.");
+    if (
+      await fetch(root)
+        .then((r) => r.ok)
+        .catch(() => false)
+    )
+      break;
+    await delay(150);
+  }
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+});
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    server?.kill();
+  }
+});
+async function open(t, options = {}) {
+  const ctx = await browser.newContext({
+    timezoneId: "UTC",
+    viewport: { width: 375, height: 810 },
+    serviceWorkers: "block",
+  });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message.slice(0, 120)));
+  if (options.time) await page.clock.setFixedTime(new Date(options.time));
+  const config = options.auth
+    ? { url: "https://mock.supabase.co", key: "local-dummy" }
+    : { url: "", key: "" };
+  let pulls = 0;
+  await ctx.route("**/*", async (route) => {
+    const u = new URL(route.request().url());
+    if (u.href === root + "api/config") return route.fulfill({ json: config });
+    if (u.href.startsWith(root)) return route.continue();
+    if (u.origin === config.url && u.pathname === "/rest/v1/records") {
+      pulls++;
+      await delay(250);
+      return route.fulfill({
+        json: [
+          {
+            id: "11111111-1111-4111-8111-111111111112",
+            kind: "profile",
+            revision: 1,
+            deleted: false,
+            data: {
+              units: "metric",
+              age: null,
+              height: null,
+              weight: null,
+              timezone: "UTC",
+              bedtime: "22:00",
+              peakTime: "10:00",
+              dailyMax: 327,
+              activeMin: null,
+              activeMax: null,
+              bedtimeMax: null,
+              halfLife: 4,
+              modelVersion: 1,
+              onboarded: true,
+              theme: "light",
+            },
+          },
+        ],
+      });
+    }
+    return route.abort();
+  });
+  if (options.session) {
+    const session = {
+      user: {
+        id: randomUUID(),
+        email: "review@example.invalid",
+        app_metadata: { provider: "google" },
+        user_metadata: {},
+        aud: "authenticated",
+        created_at: "2025-01-01T00:00:00.000Z",
+      },
+      access_token: "dummy",
+      refresh_token: "dummy",
+      expires_in: 3600,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "bearer",
+    };
+    await page.addInitScript(
+      (s) => localStorage.setItem("sb-mock-auth-token", JSON.stringify(s)),
+      session,
+    );
+  }
+  await page.goto(root + (options.query || ""));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  if (!options.auth) {
+    await page.waitForFunction(() => document.querySelector(".status")?.textContent === "Preview");
+    await button("Try sample").click();
+    await page.locator(".recharts-surface").first().waitFor();
+  }
+  return { page, button, errors, pulls: () => pulls };
+}
+test("Returning user automatically gets the saved profile before setup", async (t) => {
+  const { page, pulls } = await open(t, { auth: true, session: true });
+  await page.locator(".avatar").waitFor();
+  await page
+    .locator(".intake-card")
+    .getByText(/327 mg/)
+    .first()
+    .waitFor({ timeout: 3500 })
+    .catch(() => {});
+  assert.ok(pulls() > 0, "No profile fetch on a fresh device");
+  assert.match(await page.locator(".intake-card").innerText(), /327 mg/);
+  assert.equal(
+    await page.getByRole("dialog").count(),
+    0,
+    "Setup stayed open for an onboarded account",
+  );
+});
+test("A callback with no local verifier offers a visible sign-in retry", async (t) => {
+  const { page } = await open(t, { auth: true, query: "?code=local-test-only" });
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".status")?.textContent === "Signed out" ||
+      document.querySelector(".toast,[role=alert]"),
+  );
+  await delay(350);
+  assert.match(
+    await page
+      .locator(".toast,[role=alert]")
+      .allTextContents()
+      .then((v) => v.join(" ")),
+    /try again|retry|sign.in|sign in|expired/i,
+  );
+});
+test("Undo is cleared when leaving a journal", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  await page.locator('[aria-label^="Delete "]').first().click();
+  await button("Undo").waitFor();
+  await button("Exit preview").click();
+  await button("Confirm").click();
+  await button("Try sample").click();
+  assert.equal(
+    await button("Undo").count(),
+    0,
+    "Undo from the previous journal is still available",
+  );
+});
+test("Tapping the curve moves the time inspector", async (t) => {
+  const { page } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  const curve = page.locator(".recharts-surface").first();
+  await delay(350);
+  const box = await curve.boundingBox();
+  const inspected = () => page.locator(".chart-inspector strong").first().textContent();
+  const initial = await inspected();
+  await curve.click({ position: { x: box.width * 0.75, y: box.height / 2 } });
+  await delay(200);
+  assert.notEqual(await inspected(), initial);
+});
+test("Planner starts the 24-hour window at the present time", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  await page.getByRole("tab", { name: "Planner" }).click();
+  await button("Espresso").click();
+  assert.equal(await page.locator(".chart-slider-labels span").first().textContent(), "4:00 PM");
+});
+test("A different calendar date from build time hydrates cleanly", async (t) => {
+  const { errors } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  assert.deepEqual(
+    errors.filter((m) => /418|hydrat/i.test(m)),
+    [],
+  );
+});
+test("Custom drinks can be logged without creating a favorite on a narrow screen", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  await button("Log caffeine").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Test drink");
+  await dialog.getByLabel("Serving size").fill("One cup");
+  await dialog.getByLabel(/mg per serving/).fill("80");
+  await button("Log only").click();
+  await page.locator(".journal-row").getByText("Test drink").waitFor();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  assert.equal(await page.locator(".favorite-row").count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+test("The first online visit installs a complete shell for a cold offline start", async (t) => {
+  const ctx = await browser.newContext();
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  await page.goto("http://127.0.0.1:" + port + "/");
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+  const devtools = await ctx.newCDPSession(page);
+  await devtools.send("Network.enable");
+  await devtools.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await ctx.setOffline(true);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Try sample" }).click({ timeout: 5000 });
+  await page.locator(".chart-inspector").waitFor({ timeout: 5000 });
+});

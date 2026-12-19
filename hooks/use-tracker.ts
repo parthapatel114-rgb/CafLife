@@ -15,7 +15,9 @@ import {
   writeState,
   clearState,
   locked,
-  queueChange,
+  stageChanges,
+  retainPending,
+  resolveConflict,
   synchronize,
   Conflict,
   EMPTY,
@@ -28,178 +30,240 @@ export function useTracker() {
     [status, setStatus] = useState("Loading"),
     [error, setError] = useState(""),
     [conflict, setConflict] = useState<Conflict | null>(null),
-    [demo, setDemo] = useState(false);
+    [demo, setDemo] = useState(false),
+    [loaded, setLoaded] = useState(false),
+    [loginNotice, setLoginNotice] = useState("");
   const owner = useRef<string | null>(null),
-    running = useRef(false),
-    generation = useRef(0),
-    stateRef = useRef(state);
-  stateRef.current = state;
-  const refresh = useCallback(async () => {
-    const id = owner.current;
-    if (!id) return;
-    const s = await readState(id);
-    if (owner.current === id) setState(s);
+    controller = useRef(new AbortController());
+  const activeSync = useRef<Promise<boolean> | null>(null);
+  const stateRef = useRef(state);
+  const publish = useCallback((s: State) => {
+    stateRef.current = s;
+    setState(s);
   }, []);
-  const sync = useCallback(async () => {
-    if (!client || !owner.current || running.current) return;
+  const sync = useCallback(async (): Promise<boolean> => {
+    const id = user?.id;
+    if (!client || !id || owner.current !== id) return false;
     if (!navigator.onLine) {
       setStatus("Offline");
-      return;
+      return false;
     }
-    const id = owner.current;
-    running.current = true;
-    setStatus("Syncing");
-    setError("");
-    try {
-      await synchronize(client, id, (s) => {
-        if (owner.current === id) setState(s);
-      });
-      if (owner.current === id) {
-        setStatus("All changes saved");
+    if (activeSync.current) return activeSync.current;
+    const signal = controller.current.signal;
+    const run = async () => {
+      setStatus("Syncing");
+      setError("");
+      try {
+        const next = await synchronize(client, id, publish, signal);
+        if (signal.aborted) return false;
         setConflict(null);
-      }
-    } catch (e) {
-      if (owner.current === id) {
+        setLoaded(true);
+        if (next.rejected?.length) {
+          setStatus("Needs attention");
+          setError(
+            "Some changes need repair. Export the recovery file in Settings, then edit the affected entries.",
+          );
+          return false;
+        }
+        if (next.pending.length) {
+          setStatus("Pending changes");
+          return false;
+        }
+        setStatus("All changes saved");
+        return true;
+      } catch (e) {
+        if (signal.aborted) return false;
         if (e instanceof Conflict) {
           setConflict(e);
-          setStatus("Needs your attention");
+          setStatus("Needs attention");
         } else {
           setStatus(navigator.onLine ? "Sync failed" : "Offline");
-          setError(
-            "Your changes are on this device. Check your connection or sign in again, then retry.",
-          );
+          setError("Your local changes are safe. Check your connection or sign in again to sync.");
         }
+        return false;
+      } finally {
+        if (!signal.aborted) activeSync.current = null;
       }
-    } finally {
-      running.current = false;
-    }
-  }, [client]);
+    };
+    return (activeSync.current = run());
+  }, [client, user, publish]);
   useEffect(() => {
-    let active = true;
-    let unsubscribe = () => {};
-    getClient()
-      .then(async (c) => {
-        if (!active) return;
-        setClient(c);
-        if (!c) {
-          setReady(true);
-          setStatus("Preview");
-          return;
-        }
-        const apply = async (u: User | null) => {
-          const gen = ++generation.current,
-            old = owner.current;
-          owner.current = null;
-          setState(structuredClone(EMPTY));
-          setDemo(false);
-          setUser(u);
-          if (old && old !== u?.id) await locked(old, () => clearState(old));
-          if (!active || gen !== generation.current) return;
-          if (u) {
-            const prior = localStorage.getItem("caffeine-last-owner");
-            if (prior && prior !== u.id) await locked(prior, () => clearState(prior));
-            const saved = await readState(u.id);
-            if (!active || gen !== generation.current) return;
-            owner.current = u.id;
-            localStorage.setItem("caffeine-last-owner", u.id);
-            localStorage.setItem(
-              "caffeine-cached-identity",
-              JSON.stringify({ id: u.id, email: u.email }),
-            );
-            setState(saved);
-            setStatus(navigator.onLine ? "Ready to sync" : "Offline");
-          } else {
-            localStorage.removeItem("caffeine-last-owner");
-            localStorage.removeItem("caffeine-cached-identity");
-            setStatus("Signed out");
-          }
-          setReady(true);
-        };
-        const { data } = await c.auth.getSession();
-        const offlineIdentity = !navigator.onLine
-          ? JSON.parse(localStorage.getItem("caffeine-cached-identity") ?? "null")
-          : null;
-        await apply(data.session?.user ?? offlineIdentity ?? null);
-        const sub = c.auth.onAuthStateChange((event, session) => {
-          if (event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") return;
-          setTimeout(() => {
-            if (active && (event === "SIGNED_IN" || (session?.user.id ?? null) !== owner.current))
-              void apply(session?.user ?? null).catch(() =>
-                setError("Could not open local storage."),
-              );
-          }, 0);
-        });
-        unsubscribe = () => sub.data.subscription.unsubscribe();
-      })
-      .catch(() => {
-        setError("Could not open local storage. Check browser storage permissions and reload.");
+    let active = true,
+      unsubscribe = () => {};
+    const fail = () => {
+      if (!active) return;
+      setStatus("Storage unavailable");
+      setError("Could not load your journal. Allow browser storage, then reload.");
+      setReady(true);
+    };
+    const init = async () => {
+      const query = new URLSearchParams(location.search),
+        fragment = new URLSearchParams(location.hash.slice(1));
+      const callback = ["code", "error", "error_description", "error_code"].some(
+        (k) => query.has(k) || fragment.has(k),
+      );
+      const c = await getClient();
+      if (!active) return;
+      setClient(c);
+      if (!c) {
+        setStatus("Preview");
         setReady(true);
+        if (callback) setLoginNotice("Sign-in is unavailable. Reload and try again.");
+        return;
+      }
+      const { error: initError } = await c.auth.initialize();
+      if (!active) return;
+      let initial = true;
+      const apply = async (u: User | null) => {
+        if (!active) return;
+        if (initial) {
+          initial = false;
+          if (callback) {
+            if (!u || initError || query.has("error") || fragment.has("error"))
+              setLoginNotice("Google sign-in didn’t finish. Try again in the same browser.");
+            for (const k of ["code", "error", "error_code", "error_description", "sb", "flow_id"])
+              query.delete(k);
+            history.replaceState(
+              history.state,
+              "",
+              location.pathname + (query.size ? "?" + query : ""),
+            );
+          }
+        } else if ((u?.id ?? null) === owner.current) return;
+        const last = owner.current ?? localStorage.getItem("caffeine-last-owner");
+        controller.current.abort();
+        const ctrl = (controller.current = new AbortController());
+        activeSync.current = null;
+        owner.current = u?.id ?? null;
+        setReady(false);
+        setLoaded(false);
+        setError("");
+        setConflict(null);
+        setUser(null);
+        setDemo(false);
+        publish(structuredClone(EMPTY));
+        if (!u) {
+          localStorage.removeItem("caffeine-last-owner");
+          localStorage.removeItem("caffeine-cached-identity");
+          setStatus("Signed out");
+          setReady(true);
+        }
+        if (last && last !== u?.id) await retainPending(last);
+        if (!u || !active || ctrl.signal.aborted) return;
+        const saved = await readState(u.id);
+        if (!active || ctrl.signal.aborted) return;
+        localStorage.setItem("caffeine-last-owner", u.id);
+        localStorage.setItem(
+          "caffeine-cached-identity",
+          JSON.stringify({ id: u.id, email: u.email }),
+        );
+        publish(saved);
+        setUser(u);
+        setReady(true);
+        setStatus(navigator.onLine ? "Ready to sync" : "Offline");
+      };
+      const sub = c.auth.onAuthStateChange((event, session) => {
+        if (event === "TOKEN_REFRESHED") return;
+        // Do not await Supabase operations within its auth lock.
+        void (async () => {
+          const offline =
+            event === "INITIAL_SESSION" && !navigator.onLine && !session
+              ? JSON.parse(localStorage.getItem("caffeine-cached-identity") ?? "null")
+              : null;
+          await apply(session?.user ?? offline ?? null);
+        })().catch(fail);
       });
+      unsubscribe = () => sub.data.subscription.unsubscribe();
+    };
+    void init().catch(fail);
     return () => {
       active = false;
+      controller.current.abort();
       unsubscribe();
     };
-  }, []);
+  }, [publish]);
   useEffect(() => {
     if (user) void sync();
-  }, [user, sync]);
-  useEffect(() => {
     const online = () => void sync(),
-      focus = () => {
-        void refresh();
-        if (document.visibilityState === "visible") void sync();
+      offline = () => {
+        if (user) setStatus("Offline");
       };
+    const focus = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
     window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
     document.addEventListener("visibilitychange", focus);
     return () => {
       window.removeEventListener("online", online);
+      window.removeEventListener("offline", offline);
       document.removeEventListener("visibilitychange", focus);
     };
-  }, [sync, refresh]);
-  const change = async (kind: Kind, data: RecordRow["data"], id?: string, deleted = false) => {
-    if (!validate(kind, data)) throw new Error("Check the values in this entry.");
-    if (
-      !deleted &&
-      (kind === "caffeine" || kind === "energy") &&
-      Date.parse((data as any).at) > Date.now()
-    )
-      throw new Error("Future entries belong in the Planner.");
-    const recordId =
-      id ??
-      (kind === "profile"
-        ? (stateRef.current.records.find((r) => r.kind === "profile")?.id ?? crypto.randomUUID())
-        : crypto.randomUUID());
+  }, [user, sync]);
+  const own = user?.id;
+  const token = controller.current.signal;
+  const ensureOwner = () => {
+    if (!own || owner.current !== own || token.aborted)
+      throw Error("Account changed. Reopen your journal.");
+    return own;
+  };
+  const save = async (update: (s: State) => State) => {
     if (demo) {
-      setState((s) => {
-        const row = { id: recordId, kind, data, revision: 0, deleted };
-        return { ...s, records: [...s.records.filter((r) => r.id !== recordId), row] };
-      });
-      return recordId;
+      if (token.aborted || owner.current) throw Error("Preview ended.");
+      publish(update(stateRef.current));
+      return;
     }
-    const own = owner.current;
-    if (!own) throw new Error("Sign in to save your journal, or open the sample preview.");
-    await locked(own, async () => {
-      const s = await readState(own),
-        existing = s.records.find((r) => r.id === recordId);
-      const next = queueChange(s, {
-        id: recordId,
-        kind,
-        data,
-        revision: existing?.revision ?? 0,
-        deleted,
-      });
-      await writeState(own, next);
-      if (owner.current === own) setState(next);
+    const id = ensureOwner();
+    await locked(id, async () => {
+      const s = await readState(id);
+      ensureOwner();
+      const next = update(s);
+      await writeState(id, next);
+      ensureOwner();
+      publish(next);
     });
     setStatus(navigator.onLine ? "Pending changes" : "Offline");
-    void sync();
-    return recordId;
+    // A write arriving during the final pull must get its own push.
+    const running = activeSync.current;
+    if (running)
+      void running.then(() => {
+        if (!token.aborted && stateRef.current.pending.length) void sync();
+      });
+    else void sync();
   };
+  const change = async (
+    kind: Kind,
+    data: RecordRow["data"],
+    id?: string,
+    deleted = false,
+    revision?: number,
+  ) => {
+    if (!validate(kind, data)) throw Error("Check the values in this entry.");
+    if (!deleted && "at" in data && Date.parse(data.at) > Date.now())
+      throw Error("Future entries belong in the Planner.");
+    const rid =
+      id ??
+      (kind === "profile"
+        ? stateRef.current.records.find((r) => r.kind === "profile" && !r.deleted)?.id
+        : undefined) ??
+      crypto.randomUUID();
+    await save((s) => {
+      const existing = s.records.find((r) => r.id === rid);
+      if (revision !== undefined && (existing?.revision ?? 0) !== revision)
+        throw Error("This entry changed. Reopen it to review the latest version.");
+      return stageChanges(s, [{ kind, id: rid, data, deleted, revision: 0 }], demo);
+    });
+    return rid;
+  };
+  const importRows = (rows: RecordRow[]) => save((s) => stageChanges(s, rows, demo));
   const startDemo = () => {
     const now = Date.now();
+    if (owner.current || token.aborted) return;
+    controller.current.abort();
+    controller.current = new AbortController();
     setDemo(true);
     setStatus("Sample preview");
-    setState({
+    publish({
       cursor: 0,
       pending: [],
       records: [
@@ -252,6 +316,11 @@ export function useTracker() {
     if (!client)
       throw new Error("Google sign-in is not configured yet. See the setup note in Settings.");
     if (!navigator.onLine) throw new Error("Connect to the internet to sign in.");
+    // The legacy Vercel alias requires team SSO. Start PKCE on the public origin.
+    if (location.hostname === "caf-life-parth-3f43.vercel.app") {
+      location.replace("https://caf-life-flax.vercel.app/");
+      return;
+    }
     const { error } = await client.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo: location.origin + "/" },
@@ -260,55 +329,48 @@ export function useTracker() {
   };
   const logout = async () => {
     if (demo) {
+      controller.current.abort();
+      controller.current = new AbortController();
       setDemo(false);
-      setState(structuredClone(EMPTY));
+      publish(structuredClone(EMPTY));
       setStatus(client ? "Signed out" : "Preview");
       return;
     }
     if (!client) return;
-    const id = owner.current;
+    ensureOwner();
     const { error } = await client.auth.signOut({ scope: "local" });
     if (error) throw error;
-    if (id) await locked(id, () => clearState(id));
-    owner.current = null;
-    setUser(null);
-    setState(structuredClone(EMPTY));
   };
-  const resolve = async (keepLocal: boolean) => {
-    if (!conflict || !owner.current) return;
-    const id = owner.current;
-    await locked(id, async () => {
-      let s = await readState(id);
-      const rid = conflict.mutation.record.id,
-        latest = s.records.find((r) => r.id === rid) ?? conflict.mutation.record;
-      s.pending = s.pending.filter((m) => m.record.id !== rid);
-      s.records = s.records.filter((r) => r.id !== rid);
-      if (conflict.remote) s.records.push(conflict.remote);
-      if (keepLocal)
-        s = queueChange(s, {
-          ...latest,
-          id: conflict.remote?.id ?? latest.id,
-          revision: conflict.remote?.revision ?? 0,
-        });
-      await writeState(id, s);
-      setState(s);
-    });
-    setConflict(null);
-    void sync();
+  const resolve = async (keep: boolean) => {
+    if (!conflict) return;
+    try {
+      await save((s) => resolveConflict(s, conflict, keep));
+      setConflict(null);
+    } catch (e) {
+      setConflict(null);
+      void sync();
+      throw e;
+    }
   };
   const removeAccount = async () => {
-    if (!client || !owner.current) throw new Error("Sign in first.");
-    const id = owner.current;
-    const { error } = await client.rpc("delete_my_account");
+    if (!client) throw Error("Sign in first.");
+    const id = ensureOwner();
+    const { error } = await client
+      .rpc("delete_journal_account", { journal_owner: id })
+      .abortSignal(token);
     if (error) throw error;
+    ensureOwner();
+    controller.current.abort();
     await locked(id, () => clearState(id));
-    owner.current = null;
-    localStorage.removeItem("caffeine-last-owner");
-    localStorage.removeItem("caffeine-cached-identity");
-    setUser(null);
-    setState(structuredClone(EMPTY));
-    setStatus("Signed out");
-    await client.auth.signOut({ scope: "local" });
+    localStorage.removeItem("caflife-onboarding:" + id);
+    if (owner.current === id) {
+      localStorage.removeItem("caffeine-last-owner");
+      localStorage.removeItem("caffeine-cached-identity");
+      setUser(null);
+      publish(structuredClone(EMPTY));
+      setStatus("Signed out");
+      await client.auth.signOut({ scope: "local" });
+    }
   };
   const profile = (state.records.find((r) => r.kind === "profile" && !r.deleted)?.data ??
     defaults()) as Profile;
@@ -317,6 +379,10 @@ export function useTracker() {
     profile,
     user,
     ready,
+    loaded,
+    loginNotice,
+    dismissLoginNotice: () => setLoginNotice(""),
+    importRows,
     status,
     error,
     conflict,

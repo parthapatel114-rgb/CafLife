@@ -34,11 +34,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Progress } from "@/components/ui/progress";
 import { Field, Choice } from "./fields";
-import dynamic from "next/dynamic";
+import { Curve } from "./curve";
 import { ProfileForm } from "./profile-form";
 import { useTracker } from "@/hooks/use-tracker";
 import {
   amountAt,
+  timeline,
   belowTime,
   consumed,
   dailyTotals,
@@ -55,14 +56,6 @@ import {
   type RecordRow,
 } from "@/lib/model";
 import { exportBackup, exportCSV, parseBackup } from "@/lib/store";
-const Curve = dynamic(() => import("./curve").then((module) => module.Curve), {
-  ssr: false,
-  loading: () => (
-    <div className="curve" role="status">
-      Loading chart…
-    </div>
-  ),
-});
 const favoriteKey = (favorite: Favorite) =>
   [
     favorite.name.trim().toLowerCase(),
@@ -91,8 +84,20 @@ function download(name: string, text: string, type = "application/json") {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export default function Tracker() {
-  const t = useTracker(),
-    p = t.profile;
+  const t = useTracker();
+  // A stable shell prevents build-time dates from hydrating in the wrong zone.
+  if (!t.ready)
+    return (
+      <div className="loading-shell" role="status">
+        <Coffee size={28} /> Opening CafLife…
+      </div>
+    );
+  return <Journal key={t.user?.id ?? (t.demo ? "sample" : "guest")} t={t} />;
+}
+function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
+  const p = t.profile;
+  const [saveAlso, setSaveAlso] = useState(false);
+  const [editRevision, setEditRevision] = useState<number>();
   const [tab, setTab] = useState("today"),
     [now, setNow] = useState(Date.now()),
     [modal, setModal] = useState<null | "caffeine" | "profile" | "install" | "account">(null),
@@ -113,6 +118,7 @@ export default function Tracker() {
     } | null>(null),
     [days, setDays] = useState("7"),
     [selectedDate, setSelectedDate] = useState(""),
+    [offlineReady, setOfflineReady] = useState(false),
     [update, setUpdate] = useState<ServiceWorker | null>(null);
   const { records, coffeeRows, favorites, uniqueFavorites, entries } = useMemo(() => {
     const records = t.state.records.filter((row) => !row.deleted);
@@ -168,12 +174,13 @@ export default function Tracker() {
   useEffect(() => {
     if (
       t.user &&
-      t.ready &&
+      t.loaded &&
       !p.onboarded &&
       !localStorage.getItem(`caflife-onboarding:${t.user.id}`)
     )
       setModal("profile");
-  }, [t.user, t.ready, p.onboarded]);
+    else if (p.onboarded) setModal((m) => (m === "profile" ? null : m));
+  }, [t.user, t.loaded, p.onboarded]);
   useEffect(() => {
     if (
       process.env.NODE_ENV !== "production" ||
@@ -183,8 +190,14 @@ export default function Tracker() {
       return;
     let active = true;
     navigator.serviceWorker
-      .register("/sw.js")
+      .register(
+        "/sw.js?build=" + encodeURIComponent(process.env.NEXT_PUBLIC_CAF_BUILD ?? "local"),
+        { updateViaCache: "none" },
+      )
       .then((reg) => {
+        void navigator.serviceWorker.ready.then((r) => {
+          if (active && r.active?.scriptURL.includes("build=")) setOfflineReady(true);
+        });
         if (reg.waiting) setUpdate(reg.waiting);
         reg.addEventListener("updatefound", () => {
           const sw = reg.installing;
@@ -201,13 +214,7 @@ export default function Tracker() {
       active = false;
     };
   }, []);
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    if (params.has("error_description")) {
-      setMessage("Google sign-in was not completed. Please try again.");
-      history.replaceState({}, "", location.pathname);
-    }
-  }, []);
+
   const run = async (fn: () => Promise<unknown>, success?: string) => {
     setBusy(true);
     setFormError("");
@@ -231,6 +238,8 @@ export default function Tracker() {
   const openDrink = (row?: RecordRow, fav?: Favorite) => {
     if (!requireAccess()) return;
     setEditing(row?.id);
+    setEditRevision(row?.revision);
+    setSaveAlso(false);
     setDrink(
       row
         ? (row.data as Caffeine)
@@ -247,7 +256,7 @@ export default function Tracker() {
     setModal("caffeine");
   };
   const remove = async (row: RecordRow) => {
-    await t.change(row.kind, row.data, row.id, true);
+    await t.change(row.kind, row.data, row.id, true, row.revision);
     setUndo(row);
     setMessage("Entry removed.");
   };
@@ -268,26 +277,16 @@ export default function Tracker() {
   const saveDrink = async () => {
     if (!validate("caffeine", drink))
       throw new Error("Enter a name, a valid dose, serving quantity, and time.");
-    const commit = async () => {
-      await t.change("caffeine", drink, editing);
-      setModal(null);
-      setMessage(t.demo ? "Sample entry saved for this preview." : "Caffeine logged.");
-    };
-    if (!editing && (drink.preset === "custom" || !drink.preset)) {
-      setConfirm({
-        title: "Save this drink?",
-        description: "It will be available in Saved for future logs.",
-        action: async () => {
-          await commit();
-          const saved = await saveFavorite(drink);
-          setMessage(
-            saved ? "Drink logged and saved." : "Drink logged. This drink was already saved.",
-          );
-        },
-      });
-      return;
-    }
-    await commit();
+    await t.change("caffeine", drink, editing, false, editRevision);
+    setModal(null);
+    if (!editing && saveAlso) {
+      try {
+        const saved = await saveFavorite(drink);
+        setMessage(saved ? "Drink logged and saved." : "Drink logged. Already in saved drinks.");
+      } catch {
+        setMessage("Drink logged. Couldn’t add it to saved drinks.");
+      }
+    } else setMessage(t.demo ? "Sample entry saved for this preview." : "Caffeine logged.");
   };
   const removeFavorite = async (row: RecordRow) => {
     const key = favoriteKey(row.data as Favorite);
@@ -299,8 +298,9 @@ export default function Tracker() {
     setMessage("Saved drink removed.");
   };
   const profileId = records.find((r) => r.kind === "profile")?.id;
-  const saveProfile = async (value: any) => {
-    await t.change("profile", value, profileId);
+  const profileRevision = records.find((r) => r.kind === "profile")?.revision ?? 0;
+  const saveProfile = async (value: typeof p, revision = profileRevision) => {
+    await t.change("profile", value, profileId, false, revision);
     if (t.user) localStorage.setItem(`caflife-onboarding:${t.user.id}`, "complete");
     setMessage(t.demo ? "Sample preferences updated." : "Preferences saved.");
   };
@@ -382,7 +382,15 @@ export default function Tracker() {
       </div>
     );
   };
-  const validScenario = validate("caffeine", scenario);
+  const scenarioTime = Date.parse(scenario.at);
+  const outsideWindow =
+    scenarioTime < Math.floor(now / 60000) * 60000 || scenarioTime >= now + 24 * HOUR;
+  const validScenario =
+    validate("caffeine", scenario) && scenario.serving.trim().length > 0 && !outsideWindow;
+  const forecastBase = useMemo(
+    () => timeline(entries, now, 289, p.halfLife),
+    [entries, now, p.halfLife],
+  );
   const planned = useMemo(
     () => (validScenario ? [...entries, scenario] : entries),
     [entries, scenario, validScenario],
@@ -393,7 +401,7 @@ export default function Tracker() {
     if (!validScenario) return { peak: now, value: 0, overlap: 0 };
     const pts = Array.from({ length: 289 }, (_, i) => ({
       t: now + i * 300000,
-      v: amountAt(planned, now + i * 300000, p.halfLife),
+      v: forecastBase[i] + amountAt([scenario], now + i * 300000, p.halfLife),
     }));
     const max = pts.reduce((a, b) => (a.v > b.v ? a : b));
     return {
@@ -410,7 +418,7 @@ export default function Tracker() {
               x.v <= p.activeMax,
           ).length * 5,
     };
-  }, [planned, validScenario, now, p.halfLife, p.activeMin, p.activeMax]);
+  }, [forecastBase, scenario, validScenario, now, p.halfLife, p.activeMin, p.activeMax]);
   const summaryDays = useMemo(
     () =>
       Array.from({ length: Number(days) }, (_, i) => {
@@ -440,13 +448,14 @@ export default function Tracker() {
       total = current.reduce((sum, value) => sum + value, 0),
       previousTotal = previous.reduce((sum, value) => sum + value, 0);
     let streak = 0;
-    while (streak < 365 && amountForDay(dayAtOffset(streak)) > 0) streak += 1;
+    while (totalsByDay.has(dayAtOffset(streak))) streak += 1;
     return {
       total,
       previousTotal,
+      hadPrevious: previous.some((_, i) => totalsByDay.has(dayAtOffset(i + 7))),
       average: total / 7,
       previousAverage: previousTotal / 7,
-      daysLogged: current.filter((value) => value > 0).length,
+      daysLogged: current.filter((_, i) => totalsByDay.has(dayAtOffset(i))).length,
       streak,
       highest: Math.max(...current),
     };
@@ -487,7 +496,7 @@ export default function Tracker() {
           onChange={(e) => set({ ...value, serving: e.target.value })}
         />
         <Field
-          label="Caffeine per serving · mg"
+          label="mg per serving"
           type="number"
           required
           min="0"
@@ -502,7 +511,7 @@ export default function Tracker() {
           }
         />
         <Field
-          label="Number of servings"
+          label="Servings"
           type="number"
           required
           min=".01"
@@ -521,12 +530,16 @@ export default function Tracker() {
         label={planning ? "Planned date & time" : "Consumed date & time"}
         type="datetime-local"
         required
-        max={planning ? undefined : localInput(Date.now())}
+        min={planning ? localInput(now) : undefined}
+        max={planning ? localInput(now + 24 * HOUR - 60000) : localInput(Date.now())}
         value={Number.isFinite(Date.parse(value.at)) ? localInput(Date.parse(value.at)) : ""}
         onChange={(e) =>
           set({
             ...value,
-            at: e.target.value ? new Date(e.target.value).toISOString() : "",
+            at:
+              e.target.value && Number.isFinite(Date.parse(e.target.value))
+                ? new Date(e.target.value).toISOString()
+                : "",
           })
         }
         hint={"Entry time uses your phone’s time zone: " + timezoneNow + "."}
@@ -555,15 +568,27 @@ export default function Tracker() {
           CafLife
         </div>
         <div className="header-actions">
-          <span className="status">
-            <span className={"status-dot " + (t.demo ? "sample-dot" : "")} />
+          <span className="status" role="status">
+            <span
+              className={
+                "status-dot " +
+                (t.error || t.conflict
+                  ? "issue-dot"
+                  : t.demo || t.status !== "All changes saved"
+                    ? "sample-dot"
+                    : "")
+              }
+            />
             {t.status}
           </span>
           <Button
             variant="ghost"
             className="account-button"
             aria-label="Account"
-            onClick={() => setModal("account")}
+            onClick={() => {
+              setFormError("");
+              setModal("account");
+            }}
           >
             {t.user ? (
               <span className="avatar">{t.user.email?.slice(0, 1).toUpperCase()}</span>
@@ -585,29 +610,58 @@ export default function Tracker() {
       >
         <main className="workspace">
           {!t.user && (
-            <div className="preview-banner">
+            <div className={"preview-banner" + (!t.demo && t.configured ? " sign-in-banner" : "")}>
               <div>
                 <strong>{t.demo ? "Sample preview" : "Save your caffeine history"}</strong>
                 <span>
                   {t.demo
-                    ? "Illustrative data and targets. Changes are temporary and never sync."
+                    ? "Changes stay in this preview."
                     : t.configured
-                      ? "Sign in with Google to save your caffeine history."
+                      ? "Sync your journal across devices."
                       : "Google sync is awaiting setup. Explore the working sample preview."}
                 </span>
               </div>
-              <Button variant="outline" onClick={() => (t.demo ? requestLogout() : t.startDemo())}>
-                {t.demo ? "Exit preview" : "Try sample"}
-                <ArrowRight size={16} />
+              <div className="banner-actions">
+                {!t.demo && t.configured && (
+                  <Button className="primary" disabled={busy} onClick={() => void run(t.login)}>
+                    Continue with Google
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  onClick={() => (t.demo ? requestLogout() : t.startDemo())}
+                >
+                  {t.demo ? "Exit preview" : "Try sample"}
+                  <ArrowRight size={16} />
+                </Button>
+              </div>
+            </div>
+          )}
+          {t.loginNotice && (
+            <div role="alert" className="notice error">
+              {t.loginNotice}
+              <Button
+                onClick={() => {
+                  t.dismissLoginNotice();
+                  setModal("account");
+                }}
+              >
+                Try again
               </Button>
             </div>
           )}
           {t.error && (
             <div className="notice error" role="alert">
               {t.error}
-              <Button variant="outline" onClick={() => void t.sync()}>
-                Retry sync
-              </Button>
+              {t.user ? (
+                <Button variant="outline" onClick={() => void t.sync()}>
+                  Retry sync
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => location.reload()}>
+                  Reload
+                </Button>
+              )}
             </div>
           )}
           {update && (
@@ -824,6 +878,11 @@ export default function Tracker() {
                     ))}
                 </div>
                 <div className="form-stack">{drinkFields(scenario, setScenario, true)}</div>
+                {outsideWindow && (
+                  <p role="alert" className="error">
+                    Choose a time within the next 24 hours to see a forecast.
+                  </p>
+                )}
                 <div className="scenario-dose">
                   <span>Planned caffeine</span>
                   <strong>
@@ -864,50 +923,55 @@ export default function Tracker() {
                     <span className="badge">Estimate</span>
                   </div>
                   <Curve
+                    planning
                     entries={entries}
                     profile={p}
                     now={now}
                     scenario={validScenario ? scenario : undefined}
                   />
                 </section>
-                <div className="planner-metrics">
-                  <section className="card">
-                    <span className="eyebrow">MODELED PEAK · NEXT 24H</span>
-                    <h2>{formatTime(forecast.peak, p.timezone)}</h2>
-                    <p>{Math.round(forecast.value)} mg with this drink</p>
-                  </section>
-                  <section className="card">
-                    <span className="eyebrow">AT YOUR NEXT BEDTIME</span>
-                    <h2>{Math.round(plannedBed)} mg</h2>
-                    <p>Currently {Math.round(atBed)} mg</p>
-                    {p.bedtimeMax !== null && (
-                      <span className={plannedBed > p.bedtimeMax ? "warning" : "good"}>
-                        {plannedBed > p.bedtimeMax ? "Exceeds" : "Within"} your {p.bedtimeMax} mg
-                        ceiling
-                      </span>
-                    )}
-                  </section>
-                  <section className="card">
-                    <span className="eyebrow">PLANNED DAY’S TOTAL</span>
-                    <h2>{Math.round(scenarioTotal)} mg</h2>
-                    <p>
-                      {p.dailyMax === null
-                        ? "Daily maximum not set"
-                        : scenarioTotal > p.dailyMax
-                          ? "Exceeds your " + p.dailyMax + " mg maximum"
-                          : "Within your " + p.dailyMax + " mg maximum"}
-                    </p>
-                  </section>
-                  <section className="card">
-                    <span className="eyebrow">TIME IN PREFERRED RANGE</span>
-                    <h2>
-                      {p.activeMin === null || p.activeMax === null
-                        ? "Not set"
-                        : (forecast.overlap / 60).toFixed(1) + " h"}
-                    </h2>
-                    <p>Over the next 24 hours</p>
-                  </section>
-                </div>
+                {validScenario ? (
+                  <div className="planner-metrics">
+                    <section className="card">
+                      <span className="eyebrow">MODELED PEAK · NEXT 24H</span>
+                      <h2>{formatTime(forecast.peak, p.timezone)}</h2>
+                      <p>{Math.round(forecast.value)} mg with this drink</p>
+                    </section>
+                    <section className="card">
+                      <span className="eyebrow">AT YOUR NEXT BEDTIME</span>
+                      <h2>{Math.round(plannedBed)} mg</h2>
+                      <p>Currently {Math.round(atBed)} mg</p>
+                      {p.bedtimeMax !== null && (
+                        <span className={plannedBed > p.bedtimeMax ? "warning" : "good"}>
+                          {plannedBed > p.bedtimeMax ? "Exceeds" : "Within"} your {p.bedtimeMax} mg
+                          ceiling
+                        </span>
+                      )}
+                    </section>
+                    <section className="card">
+                      <span className="eyebrow">PLANNED DAY’S TOTAL</span>
+                      <h2>{Math.round(scenarioTotal)} mg</h2>
+                      <p>
+                        {p.dailyMax === null
+                          ? "Daily maximum not set"
+                          : scenarioTotal > p.dailyMax
+                            ? "Exceeds your " + p.dailyMax + " mg maximum"
+                            : "Within your " + p.dailyMax + " mg maximum"}
+                      </p>
+                    </section>
+                    <section className="card">
+                      <span className="eyebrow">TIME IN PREFERRED RANGE</span>
+                      <h2>
+                        {p.activeMin === null || p.activeMax === null
+                          ? "Not set"
+                          : (forecast.overlap / 60).toFixed(1) + " h"}
+                      </h2>
+                      <p>Over the next 24 hours</p>
+                    </section>
+                  </div>
+                ) : (
+                  <p className="notice">Choose a preset or enter a drink to compare estimates.</p>
+                )}
               </div>
             </div>
             <p className="model-note">
@@ -959,7 +1023,7 @@ export default function Tracker() {
             <section className="card weekly-summary">
               <div className="row">
                 <div>
-                  <p className="eyebrow">THIS WEEK</p>
+                  <p className="eyebrow">LAST 7 DAYS</p>
                   <h2>What changed</h2>
                 </div>
                 <span className="streak-badge">
@@ -982,13 +1046,13 @@ export default function Tracker() {
                 </div>
               </div>
               <p className="small weekly-change">
-                {weekSummary.previousTotal === 0
+                {!weekSummary.hadPrevious
                   ? "No earlier week to compare yet."
                   : weekSummary.total === weekSummary.previousTotal
-                    ? "About the same as last week."
+                    ? "The same as the previous 7 days."
                     : weekSummary.total > weekSummary.previousTotal
-                      ? `${Math.round(weekSummary.total - weekSummary.previousTotal)} mg more than last week.`
-                      : `${Math.round(weekSummary.previousTotal - weekSummary.total)} mg less than last week.`}
+                      ? `${Math.round(weekSummary.total - weekSummary.previousTotal)} mg more than the previous 7 days.`
+                      : `${Math.round(weekSummary.previousTotal - weekSummary.total)} mg less than the previous 7 days.`}
               </p>
             </section>
             <section className="card history-bars">
@@ -1004,7 +1068,7 @@ export default function Tracker() {
                   <span className="small">Target: {p.dailyMax} mg</span>
                 )}
               </div>
-              <div className="bar-list">
+              <div className={days === "30" ? "bar-list long-period" : "bar-list"}>
                 {[...loggedDays].reverse().map((d) => (
                   <button
                     key={d.day}
@@ -1087,8 +1151,18 @@ export default function Tracker() {
             </div>
             <div className="settings-grid">
               <section className="card">
-                {enabled ? (
-                  <ProfileForm key={profileId ?? "new"} profile={p} onSave={saveProfile} />
+                {t.user && !t.loaded && !profileId ? (
+                  <p role="status">
+                    Waiting for your saved preferences. Connect and sync before setting up your
+                    profile.
+                  </p>
+                ) : enabled ? (
+                  <ProfileForm
+                    key={profileId ?? "new"}
+                    profile={p}
+                    revision={profileRevision}
+                    onSave={saveProfile}
+                  />
                 ) : (
                   <div className="empty-state">
                     <SlidersHorizontal />
@@ -1129,7 +1203,7 @@ export default function Tracker() {
                       <Button
                         variant="outline"
                         onClick={() => void run(t.login)}
-                        disabled={!t.configured}
+                        disabled={!t.configured || busy}
                       >
                         <span className="google-g">G</span>Continue with Google
                       </Button>
@@ -1139,6 +1213,11 @@ export default function Tracker() {
                 <section className="card">
                   <h2>Install the app</h2>
                   <p className="section-description">Open this app from your iPhone Home Screen.</p>
+                  <p className="small offline-state">
+                    {offlineReady
+                      ? "Offline access ready"
+                      : "Offline access hasn’t been confirmed yet."}
+                  </p>
                   <Button variant="outline" onClick={() => setModal("install")}>
                     <Plus />
                     Install on iPhone
@@ -1165,6 +1244,32 @@ export default function Tracker() {
                       Export caffeine CSV
                     </Button>
 
+                    {!!t.state.rejected?.length && (
+                      <>
+                        <p role="alert">
+                          {t.state.rejected.length} unsaved changes. Edit these records to retry or
+                          export them for recovery.
+                        </p>
+                        <ul>
+                          {t.state.rejected.map(({ record: r }) => (
+                            <li key={r.id}>
+                              {r.kind} · {"name" in r.data ? r.data.name : r.id}
+                            </li>
+                          ))}
+                        </ul>
+                        <Button
+                          variant="outline"
+                          onClick={() =>
+                            download(
+                              "caflife-recovery.json",
+                              JSON.stringify(t.state.rejected, null, 2),
+                            )
+                          }
+                        >
+                          Export recovery file
+                        </Button>
+                      </>
+                    )}
                     <label className={"file-button " + (!enabled ? "disabled" : "")}>
                       <Upload size={16} />
                       Import JSON backup
@@ -1187,13 +1292,12 @@ export default function Tracker() {
                                 imported.length +
                                 " records into your journal. Matching IDs are replaced and imported preferences replace your current preferences. Export a backup first if needed.",
                               action: async () => {
-                                for (const r of imported)
-                                  await t.change(
-                                    r.kind,
-                                    r.data,
-                                    r.kind === "profile" ? profileId : r.id,
-                                  );
-                                setMessage("Backup imported.");
+                                await t.importRows(imported);
+                                setMessage(
+                                  t.demo
+                                    ? "Backup loaded for this preview."
+                                    : `${imported.length} entries imported locally. Check sync status for progress.`,
+                                );
                               },
                             });
                           } catch (e) {
@@ -1257,7 +1361,9 @@ export default function Tracker() {
                   <h2>How estimates work</h2>
                   <p>
                     We add each drink’s estimated absorption and gradual clearance. The starting
-                    half-life is five hours; absorption uses a fixed rate of 4 per hour.
+                    half-life is five hours. Absorption uses a fixed rate of 4 per hour. Each
+                    drink’s estimated peak is scaled to its labeled dose. Peak times are calculated
+                    from your logs.
                   </p>
                   <p>
                     Age and height do not change this model. Weight is used only to display mg/kg.
@@ -1336,9 +1442,6 @@ export default function Tracker() {
             >
               {!editing && (
                 <>
-                  <p className="field-hint">
-                    Create a drink with its name, type, serving size, and caffeine amount.
-                  </p>
                   {uniqueFavorites.length > 0 && (
                     <div>
                       <p className="eyebrow">SAVED</p>
@@ -1382,15 +1485,36 @@ export default function Tracker() {
                   {formError}
                 </p>
               )}
+              {!editing && (
+                <label className="save-also">
+                  <input
+                    type="checkbox"
+                    checked={saveAlso}
+                    onChange={(e) => setSaveAlso(e.target.checked)}
+                  />{" "}
+                  Also save this drink for next time
+                </label>
+              )}
               <Button type="submit" disabled={busy} className="primary full-width">
                 <Check />
-                {busy ? "Saving…" : editing ? "Save changes" : "Add to journal"}
+                {busy
+                  ? "Saving…"
+                  : editing
+                    ? "Save changes"
+                    : saveAlso
+                      ? "Log and save"
+                      : "Log only"}
               </Button>
             </form>
           )}
 
           {modal === "profile" && (
-            <ProfileForm profile={p} onSave={saveProfile} onDone={() => setModal(null)} />
+            <ProfileForm
+              profile={p}
+              revision={profileRevision}
+              onSave={saveProfile}
+              onDone={() => setModal(null)}
+            />
           )}
           {modal === "install" && (
             <div className="install-steps">
@@ -1405,8 +1529,8 @@ export default function Tracker() {
                 <strong>3</strong> Keep “Open as Web App” enabled if shown, then tap Add.
               </p>
               <div className="notice">
-                Sign in and open each screen once while online. Your cached journal and new logs
-                will then work offline; sync resumes when you reopen the app online.
+                Open CafLife online and wait for offline access to be ready. Changes sync when you
+                reconnect.
               </div>
             </div>
           )}
@@ -1416,7 +1540,19 @@ export default function Tracker() {
                 <>
                   <p>{t.user.email}</p>
                   <p className="small">{t.state.pending.length} pending changes on this device.</p>
-                  <Button variant="outline" onClick={() => void run(t.sync, "Sync checked.")}>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        const ok = await t.sync();
+                        setMessage(
+                          ok ? "All changes saved." : "Check the sync status before signing out.",
+                        );
+                        setModal(null);
+                      })
+                    }
+                  >
                     <RefreshCw />
                     Sync now
                   </Button>
@@ -1497,7 +1633,11 @@ export default function Tracker() {
           <div className="conflict-versions">
             <div>
               <h3>This device</h3>
-              <pre>{JSON.stringify(t.conflict?.mutation.record.data, null, 2)}</pre>
+              <pre>
+                {t.conflict?.latest.deleted
+                  ? "Deleted"
+                  : JSON.stringify(t.conflict?.latest.data, null, 2)}
+              </pre>
             </div>
             <div>
               <h3>Synced version</h3>

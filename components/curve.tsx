@@ -11,17 +11,27 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from "recharts";
-import { amountAt, formatTime, nextClock, HOUR, type Caffeine, type Profile } from "@/lib/model";
+import {
+  amountAt,
+  timeline,
+  formatTime,
+  nextClock,
+  HOUR,
+  type Caffeine,
+  type Profile,
+} from "@/lib/model";
 export function Curve({
   entries,
   profile,
   now,
   scenario,
+  planning = false,
 }: {
   entries: Caffeine[];
   profile: Profile;
   now: number;
   scenario?: Caffeine;
+  planning?: boolean;
 }) {
   const [inspected, setSelected] = useState<number | null>(null);
   const gradientId = useId().replaceAll(":", "");
@@ -29,22 +39,24 @@ export function Curve({
     () => nextClock(now, profile.bedtime, profile.timezone),
     [now, profile.bedtime, profile.timezone],
   );
-  const todaySeven = nextClock(now, "07:00", profile.timezone),
-    start = todaySeven > now ? todaySeven - 24 * HOUR : todaySeven,
+  const start = planning ? now : nextClock(now, "07:00", profile.timezone) - 24 * HOUR,
     end = start + 24 * HOUR;
   const selected = Math.min(end, Math.max(start, inspected ?? now));
+  const actuals = useMemo(
+    () => timeline(entries, start, 289, profile.halfLife),
+    [entries, start, profile.halfLife],
+  );
   const points = useMemo(
     () =>
-      Array.from({ length: 289 }, (_, i) => {
-        const t = start + i * 5 * 60000;
-        const actual = amountAt(entries, t, profile.halfLife);
+      actuals.map((actual, i) => {
+        const t = start + i * 300000;
         return {
           t,
           actual,
           scenario: scenario ? actual + amountAt([scenario], t, profile.halfLife) : undefined,
         };
       }),
-    [entries, start, profile.halfLife, scenario],
+    [actuals, start, profile.halfLife, scenario],
   );
   const yMax = useMemo(
     () => Math.max(120, ...points.map((x) => Math.max(x.actual, x.scenario ?? 0))) * 1.15,
@@ -101,6 +113,13 @@ export function Curve({
       <div
         className="curve"
         role="img"
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          // Match the axis width and chart margins below.
+          const fraction = (event.clientX - box.left - 40) / (box.width - 52);
+          const index = Math.max(0, Math.min(288, Math.round(fraction * 288)));
+          if (points[index]) setSelected(points[index].t);
+        }}
         aria-label="Interactive caffeine estimate chart. Tap the curve to inspect a time."
       >
         <ResponsiveContainer
@@ -112,10 +131,6 @@ export function Curve({
             data={points}
             margin={{ top: 12, right: 12, bottom: 8, left: 0 }}
             accessibilityLayer
-            onClick={(state: any) => {
-              const x = state?.activePayload?.[0]?.payload?.t;
-              if (typeof x === "number") setSelected(x);
-            }}
           >
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">

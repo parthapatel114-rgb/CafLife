@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import "fake-indexeddb/auto";
 import {
+  timeline,
   dailyTotals,
   clockAt,
   formatTime,
@@ -20,6 +21,11 @@ import {
   type State,
 } from "../lib/model";
 import {
+  Conflict,
+  resolveConflict,
+  stageChanges,
+  synchronize,
+  retainPending,
   queueChange,
   acceptMutation,
   mergeRemote,
@@ -134,6 +140,9 @@ test("Postgres: validation, RLS, idempotency, stale conflicts and deletion", asy
     await db.exec(
       await readFile(new URL("../supabase/migrations/001_caffeine.sql", import.meta.url), "utf8"),
     );
+    await db.exec(
+      await readFile(new URL("../supabase/migrations/002_owned_sync.sql", import.meta.url), "utf8"),
+    );
     const alice = crypto.randomUUID(),
       bob = crypto.randomUUID(),
       id = crypto.randomUUID(),
@@ -170,7 +179,37 @@ test("Postgres: validation, RLS, idempotency, stale conflicts and deletion", asy
     assert.equal(own.conflict, false);
     await db.query("select set_config('request.jwt.claim.sub',$1,false)", [alice]);
     assert.equal((await db.query("select * from public.records")).rows.length, 1);
-    await db.query("select public.delete_my_account()");
+    const ownedId = crypto.randomUUID(),
+      op = crypto.randomUUID();
+    const save = (owner: string, mid: string, revision = 0, deleted = false) =>
+      db.query<{ result: any }>(
+        "select public.save_journal_entry($1,$2,$3,'caffeine',$4::jsonb,$5,$6) as result",
+        [owner, mid, ownedId, JSON.stringify(drink), revision, deleted],
+      );
+    await assert.rejects(save(bob, op), /Session changed/);
+    await assert.rejects(
+      db.query("select public.delete_journal_account($1)", [bob]),
+      /Session changed/,
+    );
+    const created = (await save(alice, op)).rows[0].result;
+    assert.equal(created.conflict, false);
+    assert.deepEqual((await save(alice, op)).rows[0].result, created);
+    const tombstone = (await save(alice, crypto.randomUUID(), created.record.revision, true))
+      .rows[0].result;
+    assert.deepEqual(tombstone.record.data, {});
+    assert.equal((await save(alice, op)).rows[0].result.conflict, true);
+    await db.exec("reset role");
+    assert.equal(
+      (
+        await db.query<{ payload: unknown }>(
+          "select result#>'{record,data}' as payload from public.mutation_receipts where mutation_id=$1",
+          [op],
+        )
+      ).rows[0].payload,
+      null,
+    );
+    await db.exec("set role authenticated");
+    await db.query("select public.delete_journal_account($1)", [alice]);
     assert.equal((await db.query("select * from public.records")).rows.length, 0);
     await db.exec("reset role");
     assert.equal((await db.query("select * from auth.users where id=$1", [alice])).rows.length, 0);
@@ -217,4 +256,103 @@ test("remote batches update existing and repeated IDs without overwriting pendin
   assert.equal(merged.cursor, 4);
   assert.equal(local.records.length, 1);
   assert.equal(local.cursor, 0);
+});
+test("model peaks match labels and fast forecasts match direct samples", () => {
+  const entries = [
+    drink,
+    { ...drink, at: new Date(at + HOUR * 3.42).toISOString() },
+    { ...drink, at: new Date(at - HOUR * 22).toISOString() },
+  ];
+  for (const h of [1, 5, 24]) {
+    const k = Math.LN2 / h;
+    assert.ok(Math.abs(doseAt(100, Math.log(4 / k) / (4 - k), h) - 100) < 1e-9);
+    timeline(entries, at, 865, h).forEach((v, i) =>
+      assert.ok(Math.abs(v - amountAt(entries, at + i * 300000, h)) < 1e-8),
+    );
+  }
+  assert.equal(formatTime(Date.parse("2026-06-01T23:59:00Z"), "UTC"), "11:59 PM");
+});
+test("import rejects schema mismatches and stages a whole batch atomically", () => {
+  const bad = [
+    { ...row, id: "-".repeat(36) },
+    { ...row, data: { ...drink, at: "2026-02-30T00:00:00Z" } },
+    { ...row, kind: "profile", data: { ...defaults(), timezone: undefined } },
+    { ...row, data: { ...drink, unrecognized: true } },
+  ];
+  for (const r of bad)
+    assert.throws(() =>
+      parseBackup(JSON.stringify({ app: "caffeine-tracker", version: 1, records: [r] })),
+    );
+  const original = stageChanges(EMPTY, [row]);
+  const batch = Array.from({ length: 1000 }, () => ({ ...row, id: crypto.randomUUID() }));
+  assert.throws(() => stageChanges(original, [...batch, { ...row, kind: "favorite" }]));
+  assert.equal(original.pending.length, 1);
+  assert.equal(stageChanges(original, batch).pending.length, 1001);
+});
+test("conflict resolution checks the version shown, including pending deletions", () => {
+  const s = queueChange(queueChange(EMPTY, row), { ...row, deleted: true });
+  const [first, last] = s.pending;
+  const conflict = new Conflict(first, { ...row, revision: 10 }, last.record, last.id);
+  const keep = resolveConflict(s, conflict, true);
+  assert.equal(keep.pending[0].record.deleted, true);
+  assert.equal(keep.pending[0].expected, 10);
+  assert.equal(resolveConflict(s, conflict, false).pending.length, 0);
+  assert.throws(() => resolveConflict(queueChange(s, row), conflict, true));
+});
+test("sign-out retains only recoverable edits for their original owner", async () => {
+  const id = crypto.randomUUID();
+  await writeState(
+    id,
+    queueChange({ cursor: 45, records: [{ ...row, id: crypto.randomUUID() }], pending: [] }, row),
+  );
+  await retainPending(id);
+  const saved = await readState(id);
+  assert.equal(saved.pending.length, 1);
+  assert.deepEqual(saved.records, [row]);
+  assert.equal(saved.cursor, 0);
+  assert.equal((await readState(crypto.randomUUID())).records.length, 0);
+});
+test("sync isolates permanent validation errors, accepts later edits and stops on account change", async () => {
+  const id = crypto.randomUUID(),
+    second = { ...row, id: crypto.randomUUID() };
+  await writeState(id, stageChanges(EMPTY, [row, second]));
+  let current = id,
+    sent = 0;
+  const rpc = (_name: string, args: Record<string, unknown>) => ({
+    abortSignal: async () => {
+      assert.equal(args.journal_owner, id);
+      sent++;
+      if (args.record_id === row.id) return { error: { message: "Invalid record", code: "P0001" } };
+      return { data: { record: { ...second, revision: 3 } } };
+    },
+  });
+  const query = {
+    select: () => query,
+    eq: (k: string, v: string) => {
+      assert.equal(k, "owner_id");
+      assert.equal(v, id);
+      return query;
+    },
+    gt: () => query,
+    order: () => query,
+    limit: () => query,
+    abortSignal: async () => ({ data: [] }),
+  };
+  const client = {
+    auth: { getSession: async () => ({ data: { session: { user: { id: current } } } }) },
+    rpc,
+    from: () => query,
+  } as unknown as Parameters<typeof synchronize>[0];
+  const result = await synchronize(client, id, () => {});
+  assert.equal(result.pending.length, 0);
+  assert.equal(result.rejected?.[0].record.id, row.id);
+  assert.equal(result.records[1].revision, 3);
+  await writeState(id, stageChanges(result, [row]));
+  current = crypto.randomUUID();
+  await assert.rejects(
+    synchronize(client, id, () => {}),
+    /Session changed/,
+  );
+  assert.equal(sent, 2);
+  assert.equal((await readState(id)).pending.length, 1);
 });

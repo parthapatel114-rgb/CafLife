@@ -71,7 +71,9 @@ export function acceptMutation(state: State, mutation: Mutation, remote: RecordR
 }
 export function mergeRemote(state: State, rows: RecordRow[]): State {
   const next = structuredClone(state);
-  const pendingIds = new Set(next.pending.map((mutation) => mutation.record.id));
+  const pendingIds = new Set(
+    [...next.pending, ...(next.rejected ?? [])].map((mutation) => mutation.record.id),
+  );
   const positions = new Map(next.records.map((record, index) => [record.id, index]));
   for (const row of rows) {
     if (!pendingIds.has(row.id)) {
@@ -79,7 +81,7 @@ export function mergeRemote(state: State, rows: RecordRow[]): State {
       if (index === undefined) {
         positions.set(row.id, next.records.length);
         next.records.push(row);
-      } else {
+      } else if (next.records[index].revision <= row.revision) {
         next.records[index] = row;
       }
     }
@@ -91,49 +93,157 @@ export class Conflict extends Error {
   constructor(
     public mutation: Mutation,
     public remote: RecordRow | null,
+    public latest: RecordRow = mutation.record,
+    public lastId = mutation.id,
   ) {
     super("This entry changed on another device. Choose which version to keep.");
   }
+}
+export function resolveConflict(s: State, conflict: Conflict, keep: boolean) {
+  const id = conflict.mutation.record.id;
+  const edits = s.pending.filter((m) => m.record.id === id);
+  const remote = conflict.remote;
+  if (
+    edits[0]?.id !== conflict.mutation.id ||
+    edits.at(-1)?.id !== conflict.lastId ||
+    (remote && remote.id !== id && s.pending.some((m) => m.record.id === remote.id))
+  )
+    throw Error("This entry changed again. Sync to compare the latest versions.");
+  const fresh = {
+    ...s,
+    pending: s.pending.filter((m) => m.record.id !== id),
+    records: s.records.filter((r) => r.id !== id && r.id !== remote?.id),
+  };
+  if (remote) fresh.records.push(remote);
+  return keep
+    ? queueChange(fresh, {
+        ...conflict.latest,
+        id: remote?.id ?? id,
+        revision: remote?.revision ?? 0,
+      })
+    : fresh;
+}
+export function stageChanges(state: State, rows: RecordRow[], demo = false): State {
+  const records = new Map(state.records.map((r) => [r.id, r]));
+  const pending = state.pending.slice();
+  const oldProfile = state.records.find((r) => r.kind === "profile" && !r.deleted);
+  const ids = new Set<string>();
+  const rejected = new Set(state.rejected?.map((m) => m.record.id));
+  for (const input of rows) {
+    const id = input.kind === "profile" ? (oldProfile?.id ?? input.id) : input.id;
+    const prior = records.get(id);
+    if (ids.has(id) || (prior && prior.kind !== input.kind))
+      throw Error("This backup conflicts with an existing record. Nothing was imported.");
+    ids.add(id);
+    const record = { ...input, id, revision: prior?.revision ?? 0 };
+    records.set(id, record);
+    if (!demo) pending.push({ id: crypto.randomUUID(), record, expected: record.revision });
+    rejected.delete(id);
+  }
+  return {
+    ...state,
+    records: Array.from(records.values()),
+    pending,
+    rejected: state.rejected?.filter((m) => rejected.has(m.record.id)),
+  };
+}
+export async function retainPending(id: string) {
+  await locked(id, async () => {
+    const s = await readState(id);
+    if (!s.pending.length && !s.rejected?.length) return clearState(id);
+    const ids = new Set([...s.pending, ...(s.rejected ?? [])].map((m) => m.record.id));
+    await writeState(id, { ...s, cursor: 0, records: s.records.filter((r) => ids.has(r.id)) });
+  });
 }
 export async function synchronize(
   client: SupabaseClient,
   owner: string,
   onProgress: (s: State) => void,
+  signal: AbortSignal = new AbortController().signal,
 ) {
-  return locked(owner, async () => {
+  const check = async () => {
+    signal.throwIfAborted();
+    const { data, error } = await client.auth.getSession();
+    if (error || data.session?.user.id !== owner) throw Error("Session changed");
+    signal.throwIfAborted();
+  };
+  const commit = async (update: (s: State) => State) =>
+    locked(owner, async () => {
+      signal.throwIfAborted();
+      const next = update(await readState(owner));
+      signal.throwIfAborted();
+      await writeState(owner, next);
+      if (!signal.aborted) onProgress(next);
+      return next;
+    });
+  if (!navigator.locks) throw Error("Web Locks are required to sync.");
+  // Serialize sync workers across tabs, without blocking local edits during network I/O.
+  return navigator.locks.request("caffeine-sync-" + owner, { signal }, async () => {
     let s = await readState(owner);
+    const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(20000)]);
     while (s.pending.length) {
       const m = s.pending[0];
-      const { data, error } = await client.rpc("mutate_record", {
-        mutation_id: m.id,
-        record_id: m.record.id,
-        record_kind: m.record.kind,
-        record_data: m.record.data,
-        expected_revision: m.expected,
-        is_deleted: m.record.deleted,
-      });
-      if (error) throw error;
-      if (data.conflict) throw new Conflict(m, data.record);
-      s = acceptMutation(s, m, data.record);
-      await writeState(owner, s);
-      onProgress(s);
+      await check();
+      const { data, error } = await client
+        .rpc("save_journal_entry", {
+          journal_owner: owner,
+          mutation_id: m.id,
+          record_id: m.record.id,
+          record_kind: m.record.kind,
+          record_data: m.record.data,
+          expected_revision: m.expected,
+          is_deleted: m.record.deleted,
+        })
+        .abortSignal(requestSignal());
+      await check();
+      if (error) {
+        if (
+          !["22P02", "22007", "22008", "22003", "23514"].includes(error.code) &&
+          !["Invalid record", "Record type cannot change", "Invalid mutation"].includes(
+            error.message,
+          )
+        )
+          throw error;
+        s = await commit((current) => {
+          if (current.pending[0]?.id !== m.id) return current;
+          const pending = current.pending.slice(1);
+          const rejected = pending.some((edit) => edit.record.id === m.record.id)
+            ? current.rejected
+            : [...(current.rejected ?? []), m];
+          return { ...current, pending, rejected };
+        });
+        continue;
+      }
+      if (data.conflict) {
+        const current = await readState(owner),
+          edits = current.pending.filter((edit) => edit.record.id === m.record.id);
+        if (edits[0]?.id !== m.id) {
+          s = current;
+          continue;
+        }
+        const last = edits.at(-1)!;
+        throw new Conflict(m, data.record, last.record, last.id);
+      }
+      s = await commit((current) =>
+        current.pending[0]?.id === m.id ? acceptMutation(current, m, data.record) : current,
+      );
     }
-    let more = true;
-    while (more) {
+    for (;;) {
+      await check();
       const { data, error } = await client
         .from("records")
         .select("id,kind,data,revision,deleted")
+        .eq("owner_id", owner)
         .gt("revision", s.cursor)
         .order("revision")
-        .limit(500);
+        .limit(500)
+        .abortSignal(requestSignal());
       if (error) throw error;
+      await check();
       const rows = data as RecordRow[];
-      s = mergeRemote(s, rows);
-      await writeState(owner, s);
-      onProgress(s);
-      more = rows.length === 500;
+      s = await commit((current) => mergeRemote(current, rows));
+      if (rows.length < 500) return s;
     }
-    return s;
   });
 }
 let auth: SupabaseClient | null = null;
@@ -141,7 +251,7 @@ export async function getClient() {
   if (auth) return auth;
   let config: any;
   try {
-    const r = await fetch("/api/config");
+    const r = await fetch("/api/config", { signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw new Error();
     config = await r.json();
     localStorage.setItem("caffeine-public-config", JSON.stringify(config));
@@ -149,6 +259,7 @@ export async function getClient() {
     config = JSON.parse(localStorage.getItem("caffeine-public-config") ?? "{}");
   }
   if (!config.url || !config.key) return null;
+  if (auth) return auth;
   auth = createClient(config.url, config.key, {
     auth: {
       flowType: "pkce",
@@ -182,17 +293,56 @@ export function parseBackup(text: string): RecordRow[] {
     b.records.length > 50000
   )
     throw new Error("This is not a supported Caffeine Tracker backup.");
-  const ids = new Set();
+  const ids = new Set<string>();
+  const fields: Record<Kind, string[]> = {
+    profile: [
+      "units",
+      "age",
+      "height",
+      "weight",
+      "timezone",
+      "bedtime",
+      "peakTime",
+      "dailyMax",
+      "activeMin",
+      "activeMax",
+      "bedtimeMax",
+      "halfLife",
+      "modelVersion",
+      "onboarded",
+      "theme",
+    ],
+    favorite: ["name", "perServing", "serving", "category"],
+    caffeine: [
+      "name",
+      "perServing",
+      "serving",
+      "category",
+      "quantity",
+      "at",
+      "preset",
+      "id",
+      "source",
+    ],
+    energy: ["note", "rating", "at"],
+  };
   let profiles = 0;
   return b.records.map((r: any) => {
-    if (!/^[0-9a-f-]{36}$/i.test(r.id) || ids.has(r.id) || !validate(r.kind as Kind, r.data))
+    if (
+      typeof r?.id !== "string" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(r.id) ||
+      ids.has(r.id.toLowerCase()) ||
+      !validate(r.kind as Kind, r.data) ||
+      Object.keys(r.data).some((k) => !fields[r.kind as Kind].includes(k)) ||
+      new TextEncoder().encode(JSON.stringify(r.data)).length > 15000
+    )
       throw new Error("The backup contains an invalid or duplicate record.");
-    ids.add(r.id);
+    ids.add(r.id.toLowerCase());
     if (r.kind === "profile" && ++profiles > 1)
       throw new Error("A backup may contain only one profile.");
     if ((r.kind === "energy" || r.kind === "caffeine") && Date.parse(r.data.at) > Date.now())
       throw new Error("A backup cannot contain future consumption or energy logs.");
-    return { ...r, revision: 0, deleted: false };
+    return { id: r.id.toLowerCase(), kind: r.kind, data: r.data, revision: 0, deleted: false };
   });
 }
 export function csvEscape(value: unknown) {

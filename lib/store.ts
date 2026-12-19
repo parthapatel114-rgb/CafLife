@@ -123,10 +123,27 @@ export function resolveConflict(s: State, conflict: Conflict, keep: boolean) {
       })
     : fresh;
 }
+// Legacy accounts can have several profile rows in different cache orders.
+// Prefer an unsent edit, then use the same ordering as the database.
+export function activeProfile(state: State) {
+  const local = state.pending.findLast((m) => m.record.kind === "profile" && !m.record.deleted);
+  if (local) return local.record;
+  let latest: RecordRow | undefined;
+  for (const row of state.records) {
+    if (row.kind !== "profile" || row.deleted) continue;
+    if (
+      !latest ||
+      row.revision > latest.revision ||
+      (row.revision === latest.revision && row.id > latest.id)
+    )
+      latest = row;
+  }
+  return latest;
+}
 export function stageChanges(state: State, rows: RecordRow[], demo = false): State {
   const records = new Map(state.records.map((r) => [r.id, r]));
   const pending = state.pending.slice();
-  const oldProfile = state.records.find((r) => r.kind === "profile" && !r.deleted);
+  const oldProfile = activeProfile(state);
   const ids = new Set<string>();
   const rejected = new Set(state.rejected?.map((m) => m.record.id));
   for (const input of rows) {
@@ -271,13 +288,14 @@ export async function getClient() {
   return auth;
 }
 export function exportBackup(state: State) {
+  const profileId = activeProfile(state)?.id;
   return JSON.stringify(
     {
       app: "caffeine-tracker",
       version: 1,
       exportedAt: new Date().toISOString(),
       records: state.records
-        .filter((r) => !r.deleted)
+        .filter((r) => !r.deleted && (r.kind !== "profile" || r.id === profileId))
         .map(({ id, kind, data }) => ({ id, kind, data })),
     },
     null,

@@ -1,5 +1,6 @@
--- Apply once in a Supabase project's SQL editor. All personal writes go through
+-- Safe to reapply to legacy installations before 002. All personal writes go through
 -- validated RPCs. No browser receives a service-role key.
+begin;
 create table if not exists public.records (
  owner_id uuid not null references auth.users(id) on delete cascade,
  id uuid not null,
@@ -11,7 +12,16 @@ create table if not exists public.records (
  primary key (owner_id,id)
 );
 create sequence if not exists public.record_revision;
-create unique index if not exists one_profile_per_user on public.records(owner_id) where kind='profile' and not deleted;
+-- Early installations allowed multiple profiles. Preserve them, and prevent
+-- additional ones in mutate_record under the per-owner lock on every install.
+do $$
+begin
+ if not exists(select 1 from public.records where kind='profile' and not deleted
+               group by owner_id having count(*)>1) then
+  create unique index if not exists one_profile_per_user on public.records(owner_id) where kind='profile' and not deleted;
+ end if;
+end;
+$$;
 create index if not exists records_owner_revision on public.records(owner_id,revision);
 create table if not exists public.mutation_receipts (
  owner_id uuid not null references auth.users(id) on delete cascade,
@@ -82,8 +92,9 @@ begin
  end if;
  if old.id is not null and old.kind<>record_kind then raise exception 'Record type cannot change';end if;
  -- Use a canonical existing profile when two devices first onboard concurrently.
- if record_kind='profile' and old.id is null then
-  select * into old from public.records r where r.owner_id=uid and r.kind='profile' and not r.deleted;
+ if record_kind='profile' and not is_deleted and (old.id is null or old.deleted) then
+  select * into old from public.records r where r.owner_id=uid and r.kind='profile' and not r.deleted
+   order by r.revision desc, r.id desc limit 1;
   if found then return jsonb_build_object('conflict',true,'record',to_jsonb(old)-'owner_id'-'updated_at');end if;
  end if;
  insert into public.records(owner_id,id,kind,data,revision,deleted,updated_at)
@@ -109,3 +120,4 @@ revoke all on function public.mutate_record(uuid,uuid,text,jsonb,bigint,boolean)
 grant execute on function public.mutate_record(uuid,uuid,text,jsonb,bigint,boolean) to authenticated;
 revoke all on function public.delete_my_account() from public,anon;
 grant execute on function public.delete_my_account() to authenticated;
+commit;

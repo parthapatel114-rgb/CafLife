@@ -1,6 +1,17 @@
 -- Apply after 001_caffeine.sql. Old clients keep their existing RPCs.
 -- New clients bind every write to the journal they opened. RLS still governs reads.
 begin;
+-- PL/pgSQL defers table resolution until the first save. Fail at install
+-- time instead of accepting a broken RPC on pre-receipt installations.
+do $$
+begin
+  if to_regclass('public.mutation_receipts') is null
+     or to_regprocedure('public.valid_record(text,jsonb)') is null
+     or to_regprocedure('public.mutate_record(uuid,uuid,text,jsonb,bigint,boolean)') is null then
+    raise exception 'Apply 001_caffeine.sql before 002_owned_sync.sql, including on legacy databases';
+  end if;
+end;
+$$;
 create or replace function public.save_journal_entry(
   journal_owner uuid, mutation_id uuid, record_id uuid, record_kind text,
   record_data jsonb, expected_revision bigint, is_deleted boolean

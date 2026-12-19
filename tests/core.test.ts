@@ -22,6 +22,7 @@ import {
 } from "../lib/model";
 import {
   Conflict,
+  activeProfile,
   resolveConflict,
   stageChanges,
   synchronize,
@@ -124,12 +125,90 @@ test("backup roundtrip, input rejection and formula-safe CSV", () => {
   );
   assert.ok(csv.includes("\"'=HYPERLINK"));
 });
+test("Legacy profile selection is consistent across devices, edits and backups", () => {
+  const older: RecordRow = { ...row, kind: "profile", data: defaults(), revision: 1 };
+  const latest = {
+    ...older,
+    id: crypto.randomUUID(),
+    revision: 3,
+    data: { ...defaults(), dailyMax: 200 },
+  };
+  for (const records of [
+    [older, latest],
+    [latest, older],
+  ]) {
+    const state = { ...EMPTY, records };
+    assert.equal(activeProfile(state)?.id, latest.id);
+    assert.deepEqual(
+      parseBackup(exportBackup(state)).map((r) => r.id),
+      [latest.id],
+    );
+    assert.equal(stageChanges(state, [older]).pending[0].record.id, latest.id);
+    assert.equal(activeProfile(queueChange(state, older))?.id, older.id);
+    assert.equal(state.records.length, 2);
+  }
+});
 test("IndexedDB caches are isolated and clearable by owner", async () => {
   await writeState("a", { records: [row], pending: [], cursor: 1 });
   assert.equal((await readState("a")).records.length, 1);
   assert.equal((await readState("b")).records.length, 0);
   await clearState("a");
   assert.equal((await readState("a")).records.length, 0);
+});
+test("Legacy journals without receipts upgrade in place and retry safely", async () => {
+  const db = new PGlite();
+  try {
+    const sql = (name: string) =>
+      readFile(new URL("../supabase/migrations/" + name, import.meta.url), "utf8");
+    const base = await sql("001_caffeine.sql"),
+      owned = await sql("002_owned_sync.sql");
+    await db.exec(`
+      create role anon; create role authenticated; create schema auth;
+      create table auth.users(id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$
+        select current_setting('request.jwt.claim.sub')::uuid $$;
+      create sequence public.record_revision;
+      create table public.records(owner_id uuid references auth.users, id uuid, kind text,
+        data jsonb, revision bigint, deleted boolean default false, updated_at timestamptz,
+        primary key(owner_id,id));
+    `);
+    const owner = crypto.randomUUID(),
+      latest = crypto.randomUUID();
+    await db.query("insert into auth.users values ($1)", [owner]);
+    for (const id of [crypto.randomUUID(), latest])
+      await db.query(
+        "insert into records(owner_id,id,kind,data,revision) values ($1,$2,'profile',$3,nextval('record_revision'))",
+        [owner, id, JSON.stringify(defaults())],
+      );
+    await assert.rejects(db.exec(owned), /Apply 001_caffeine/);
+    await db.exec("rollback");
+    for (let i = 0; i < 2; i++) {
+      await db.exec(base);
+      await db.exec(owned);
+    }
+    await db.exec("set role authenticated");
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+    assert.equal((await db.query("select * from records")).rows.length, 2);
+    const save = async (mid: string, rid: string, kind: string, data: unknown) =>
+      (
+        await db.query<{ result: { conflict: boolean; record: RecordRow } }>(
+          "select public.save_journal_entry($1,$2,$3,$4,$5::jsonb,0,false) as result",
+          [owner, mid, rid, kind, JSON.stringify(data)],
+        )
+      ).rows[0].result;
+    const duplicate = await save(crypto.randomUUID(), crypto.randomUUID(), "profile", defaults());
+    assert.equal(duplicate.conflict, true);
+    assert.equal(duplicate.record.id, latest);
+    const mid = crypto.randomUUID(),
+      rid = crypto.randomUUID();
+    const first = await save(mid, rid, "caffeine", drink);
+    assert.equal(first.conflict, false);
+    assert.deepEqual(await save(mid, rid, "caffeine", drink), first);
+    assert.equal((await save(crypto.randomUUID(), rid, "caffeine", drink)).conflict, true);
+    assert.equal((await db.query("select * from records")).rows.length, 3);
+  } finally {
+    await db.close();
+  }
 });
 test("Postgres: validation, RLS, idempotency, stale conflicts and deletion", async () => {
   const db = new PGlite();

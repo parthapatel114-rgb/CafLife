@@ -72,12 +72,17 @@ async function open(t, options = {}) {
     if (u.href === root + "api/config") return route.fulfill({ json: config });
     if (u.href.startsWith(root)) return route.continue();
     if (
-      options.newAccount &&
+      (options.newAccount || options.failFirstSave) &&
       u.origin === config.url &&
       u.pathname === "/rest/v1/rpc/save_journal_entry"
     ) {
       const payload = route.request().postDataJSON();
       writes.push(payload);
+      if (options.failFirstSave && writes.length === 1)
+        return route.fulfill({
+          status: 404,
+          json: { code: "42P01", message: 'relation "public.mutation_receipts" does not exist' },
+        });
       const record = {
         id: payload.record_id,
         kind: payload.record_kind,
@@ -275,6 +280,37 @@ test("New account first pulls, onboards, and saves a drink under the same owner"
     ],
   );
 });
+for (const recovery of ["reload", "manual retry", "automatic retry"]) {
+  test("A missing receipt table preserves the queued drink through " + recovery, async (t) => {
+    const { page, button, writes, owner } = await open(t, {
+      auth: true,
+      session: true,
+      failFirstSave: true,
+    });
+    const saved = page.getByText("All changes saved", { exact: true });
+    await saved.waitFor();
+    if (recovery === "automatic retry") await page.clock.install();
+    await button("Log drink").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name", { exact: true }).fill("Queued coffee");
+    await dialog.getByLabel("Serving size").fill("Cup");
+    await dialog.getByLabel("mg per serving").fill("90");
+    await button("Log only").click();
+    const alert = page.getByRole("alert").filter({ hasText: "sync service is unavailable" });
+    await alert.getByRole("button", { name: "Retry sync" }).waitFor();
+    assert.doesNotMatch(await alert.innerText(), /sign in|mutation_receipts/i);
+    assert.equal(writes.length, 1);
+    if (recovery === "reload") await page.reload();
+    else if (recovery === "manual retry") await button("Retry sync").click();
+    else await page.clock.fastForward(16000);
+    await saved.waitFor();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[0].journal_owner, owner);
+    assert.deepEqual(writes[0], writes[1]);
+    assert.equal(await page.locator(".journal-row").getByText("Queued coffee").count(), 1);
+    assert.equal(await alert.count(), 0);
+  });
+}
 test("Google cancellation shows a retry and removes sensitive callback parameters", async (t) => {
   const { page } = await open(t, {
     auth: true,

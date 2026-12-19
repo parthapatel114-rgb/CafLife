@@ -21,10 +21,12 @@ they are not saved across reloads.
 ## Enable accounts and saved data
 
 1. Create or use your Supabase project.
-2. For a new database apply `supabase/migrations/001_caffeine.sql` followed by
-   `supabase/migrations/002_owned_sync.sql`. For an existing v1 deployment
-   apply only the second migration before updating the app. The original RPCs
-   remain available for older clients.
+2. On both new and legacy databases, run `supabase/migrations/001_caffeine.sql`
+   followed by `supabase/migrations/002_owned_sync.sql` before deploying the app.
+   Both scripts can be reapplied. Early databases can have a working read path
+   and still lack the receipt table required for saves. If you already ran 002
+   on such a database, run both scripts in order. Existing journal rows stay
+   intact. Older clients can still use the original functions.
 3. Enable Google under Supabase Authentication providers and configure its
    Google OAuth credentials. Use the callback URL shown by Supabase in Google.
 4. Add `http://localhost:3100/` to Supabase Authentication's allowed redirect URLs.
@@ -80,6 +82,18 @@ The v2 RPC checks the journal owner and stores receipt metadata for retry
 detection. New deletions retain the row ID, type and revision for offline clients
 and clear the row payload. Historical v1 receipts and tombstones are left intact.
 Do not prune revisions without a full resync strategy for offline devices.
+
+Legacy installations may contain several active profile rows for one account.
+The upgrade preserves those rows and checks for an existing profile under the
+per-account write lock. The app and backup export use the latest pending profile
+edit, otherwise the highest saved revision. The unique index is created only on
+databases without duplicate active profiles.
+
+If a save fails, keep the site's browser storage intact. Open the same journal
+and choose **Retry sync**. Pending edits reuse their original IDs. While the app
+is open it retries failed saves after 15 seconds and again after another minute.
+For a missing table or RPC, verify both migrations above, then retry. The status
+**All changes saved** means the queue is empty and the server pull succeeded.
 
 The modeled peak of a single dose equals its label amount for every configured
 half-life. Version 1 profiles retain the legacy peakTime field for compatibility.

@@ -141,7 +141,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     [selectedDate, setSelectedDate] = useState(""),
     [offlineReady, setOfflineReady] = useState(false),
     [update, setUpdate] = useState<ServiceWorker | null>(null);
-  const { records, coffeeRows, favorites, uniqueFavorites, entries } = useMemo(() => {
+  const { coffeeRows, favorites, uniqueFavorites, entries } = useMemo(() => {
     const records = t.state.records.filter((row) => !row.deleted);
     const coffeeRows = records.filter((row) => row.kind === "caffeine");
     const favorites = records.filter((row) => row.kind === "favorite");
@@ -153,7 +153,6 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       return true;
     });
     return {
-      records,
       coffeeRows,
       favorites,
       uniqueFavorites,
@@ -302,7 +301,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     );
     setMessage("Saved drink removed.");
   };
-  const profileId = records.find((r) => r.kind === "profile")?.id;
+  const profileId = t.profileRow?.id;
   const waitingForProfile = !!t.user && !t.loaded && !profileId;
   const openProfile = () => {
     if (!requireAccess()) return;
@@ -312,7 +311,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     }
     setModal("profile");
   };
-  const profileRevision = records.find((r) => r.kind === "profile")?.revision ?? 0;
+  const profileRevision = t.profileRow?.revision ?? 0;
   const saveProfile = async (value: typeof p, revision = profileRevision) => {
     await t.change("profile", value, profileId, false, revision);
     if (t.user) localStorage.setItem(`caflife-onboarding:${t.user.id}`, "complete");
@@ -723,7 +722,11 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           {t.error && (
             <div className="notice error" role="alert">
               {t.error}
-              {t.user ? (
+              {t.user && t.status === "Sign-in needed" ? (
+                <Button variant="outline" disabled={busy} onClick={() => void run(t.login)}>
+                  Sign in again
+                </Button>
+              ) : t.user ? (
                 <Button variant="outline" onClick={() => void t.sync()}>
                   Retry sync
                 </Button>

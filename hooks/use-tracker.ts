@@ -15,6 +15,7 @@ import {
   writeState,
   clearState,
   locked,
+  activeProfile,
   stageChanges,
   retainPending,
   resolveConflict,
@@ -77,8 +78,25 @@ export function useTracker() {
           setConflict(e);
           setStatus("Needs attention");
         } else {
-          setStatus(navigator.onLine ? "Sync failed" : "Offline");
-          setError("Your local changes are safe. Check your connection or sign in again to sync.");
+          const code = e && typeof e === "object" && "code" in e ? String(e.code) : "";
+          if (!navigator.onLine) {
+            setStatus("Offline");
+          } else if (["42P01", "42883", "PGRST202", "PGRST205"].includes(code)) {
+            setStatus("Sync unavailable");
+            setError(
+              "CafLife’s sync service is unavailable. Changes are saved on this device. Retry later.",
+            );
+          } else if (
+            code === "PGRST301" ||
+            code === "PGRST303" ||
+            (e instanceof Error && e.message === "Session changed")
+          ) {
+            setStatus("Sign-in needed");
+            setError("Sign in again with the same Google account to sync your local changes.");
+          } else {
+            setStatus("Sync failed");
+            setError("Changes are saved on this device. Check your connection and retry sync.");
+          }
         }
         return false;
       } finally {
@@ -200,6 +218,22 @@ export function useTracker() {
       document.removeEventListener("visibilitychange", focus);
     };
   }, [user, sync]);
+  // Give pending writes two chances to recover while this tab stays open.
+  const retryCount = useRef(0);
+  useEffect(() => {
+    if (!user || !state.pending.length) {
+      retryCount.current = 0;
+      return;
+    }
+    if (status !== "Sync failed" && status !== "Sync unavailable") return;
+    const wait = [15000, 60000][retryCount.current];
+    if (!wait) return;
+    const timer = window.setTimeout(() => {
+      retryCount.current++;
+      void sync();
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [user, status, state.pending.length, sync]);
   const own = user?.id;
   const token = controller.current.signal;
   const ensureOwner = () => {
@@ -243,12 +277,12 @@ export function useTracker() {
       throw Error("Future entries belong in the Planner.");
     const rid =
       id ??
-      (kind === "profile"
-        ? stateRef.current.records.find((r) => r.kind === "profile" && !r.deleted)?.id
-        : undefined) ??
+      (kind === "profile" ? activeProfile(stateRef.current)?.id : undefined) ??
       crypto.randomUUID();
     await save((s) => {
       const existing = s.records.find((r) => r.id === rid);
+      if (kind === "profile" && activeProfile(s)?.id !== id && revision !== undefined)
+        throw Error("Preferences changed. Sync and reopen them before saving.");
       if (revision !== undefined && (existing?.revision ?? 0) !== revision)
         throw Error("This entry changed. Reopen it to review the latest version.");
       return stageChanges(s, [{ kind, id: rid, data, deleted, revision: 0 }], demo);
@@ -372,10 +406,11 @@ export function useTracker() {
       await client.auth.signOut({ scope: "local" });
     }
   };
-  const profile = (state.records.find((r) => r.kind === "profile" && !r.deleted)?.data ??
-    defaults()) as Profile;
+  const profileRow = activeProfile(state);
+  const profile = (profileRow?.data ?? defaults()) as Profile;
   return {
     state,
+    profileRow,
     profile,
     user,
     ready,

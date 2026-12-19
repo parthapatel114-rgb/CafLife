@@ -227,7 +227,7 @@ export function ProfileForm({
       </section>
       <section>
         <p className="eyebrow">04 / THE ESTIMATE</p>
-        <h2>Understand the assumption.</h2>
+        <h2>Caffeine half-life</h2>
         {numeric(
           "halfLife",
           "Caffeine half-life · hours",

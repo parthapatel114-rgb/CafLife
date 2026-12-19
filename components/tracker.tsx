@@ -2,6 +2,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Coffee,
+  Timer,
+  CalendarDays,
+  Flame,
+  ChevronRight,
   Plus,
   Moon,
   Activity,
@@ -34,6 +38,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Progress } from "@/components/ui/progress";
 import { Field, Choice } from "./fields";
+import { Wordmark, CoffeeArt, DrinkIcon } from "./coffee-art";
+import { Welcome } from "./welcome";
 import { Curve } from "./curve";
 import { ProfileForm } from "./profile-form";
 import { useTracker } from "@/hooks/use-tracker";
@@ -63,6 +69,15 @@ const favoriteKey = (favorite: Favorite) =>
     favorite.perServing,
     favorite.serving.trim().toLowerCase(),
   ].join("|");
+// Keep preset metadata and previous entry timestamps out of a new journal entry.
+function fromFavorite(item: Favorite): Favorite {
+  return {
+    name: item.name,
+    category: item.category,
+    perServing: item.perServing,
+    serving: item.serving,
+  };
+}
 const newDrink = (): Caffeine => ({
   name: "",
   perServing: 0,
@@ -112,6 +127,8 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     [busy, setBusy] = useState(false),
     [undo, setUndo] = useState<RecordRow | null>(null),
     [confirm, setConfirm] = useState<{
+      label: string;
+      danger?: boolean;
       title: string;
       description: string;
       action: () => Promise<void>;
@@ -245,9 +262,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
         ? (row.data as Caffeine)
         : fav
           ? {
-              ...fav,
+              ...fromFavorite(fav),
               quantity: 1,
-              preset: "favorite",
+              preset: "id" in fav && typeof fav.id === "string" ? fav.id : "favorite",
               at: new Date().toISOString(),
             }
           : newDrink(),
@@ -266,12 +283,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       setMessage("This drink is already saved.");
       return false;
     }
-    await t.change("favorite", {
-      name: drinkToSave.name,
-      perServing: drinkToSave.perServing,
-      serving: drinkToSave.serving,
-      category: drinkToSave.category,
-    });
+    await t.change("favorite", fromFavorite(drinkToSave));
     return true;
   };
   const saveDrink = async () => {
@@ -317,6 +329,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     download("caffeine-backup-" + today + ".json", exportBackup(t.state));
   const requestLogout = () =>
     setConfirm({
+      label: t.demo ? "Leave preview" : "Sign out",
       title: t.demo ? "Leave the sample preview?" : "Sign out on this device?",
       description: t.demo
         ? "Sample changes will be discarded."
@@ -340,9 +353,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           const c = row.data as Caffeine;
           return (
             <div className="journal-row" key={row.id}>
-              <span className="drink-icon">
-                <Coffee size={19} />
-              </span>
+              <DrinkIcon drink={c} />
               <div className="journal-copy">
                 <strong>{c.name}</strong>
                 <p>
@@ -384,10 +395,15 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
         <Coffee size={28} />
         <h3>No drinks logged</h3>
         <p>Logged drinks will appear here.</p>
-        <Button variant="outline" onClick={() => openDrink()}>
-          <Plus />
-          Log a drink
-        </Button>
+        {date === today ? (
+          <Button variant="outline" onClick={() => openDrink()}>
+            <Plus /> Log a drink
+          </Button>
+        ) : (
+          <Button variant="outline" onClick={() => setSelectedDate("")}>
+            Back to today
+          </Button>
+        )}
       </div>
     );
   };
@@ -441,10 +457,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     day,
     total: totalsByDay.get(day) ?? 0,
   }));
-  const historyScale =
-    p.dailyMax !== null && p.dailyMax > 0
-      ? p.dailyMax
-      : Math.max(1, ...loggedDays.map((day) => day.total));
+  const historyScale = Math.max(1, p.dailyMax ?? 0, ...loggedDays.map((d) => d.total));
   const weekSummary = useMemo(() => {
     const dayAtOffset = (offset: number) => {
       const d = new Date(today + "T12:00:00Z");
@@ -469,6 +482,16 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       highest: Math.max(...current),
     };
   }, [totalsByDay, today]);
+  const quickOptions = [
+    ...uniqueFavorites.map((r) => ({ key: r.id, item: r.data as Favorite })),
+    ...presets
+      .filter(
+        (item) =>
+          item.id !== "custom" &&
+          !uniqueFavorites.some((r) => favoriteKey(r.data as Favorite) === favoriteKey(item)),
+      )
+      .map((item) => ({ key: item.id, item })),
+  ].slice(0, 5);
   const drinkFields = (value: Caffeine, set: (v: Caffeine) => void, planning = false) => (
     <>
       <Choice
@@ -495,14 +518,14 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           required
           maxLength={120}
           value={value.name}
-          onChange={(e) => set({ ...value, name: e.target.value })}
+          onChange={(e) => set({ ...value, preset: undefined, name: e.target.value })}
         />
         <Field
           label="Serving size"
           required
           maxLength={120}
           value={value.serving}
-          onChange={(e) => set({ ...value, serving: e.target.value })}
+          onChange={(e) => set({ ...value, preset: undefined, serving: e.target.value })}
         />
         <Field
           label="mg per serving"
@@ -515,6 +538,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           onChange={(e) =>
             set({
               ...value,
+              preset: undefined,
               perServing: e.target.value === "" ? NaN : Number(e.target.value),
             })
           }
@@ -551,10 +575,10 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 : "",
           })
         }
-        hint={"Entry time uses your phone’s time zone: " + timezoneNow + "."}
+        hint={"Device time zone · " + timezoneNow + "."}
       />
       <p className="field-hint">
-        Preset caffeine is an estimate. Check the label and adjust for your drink.{" "}
+        Presets are estimates. Check the label.{" "}
         {presets.find((x) => x.id === value.preset)?.source && (
           <a
             href={presets.find((x) => x.id === value.preset)?.source}
@@ -569,47 +593,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
   );
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-icon">
-            <Coffee size={21} />
-          </span>
-          CafLife
-        </div>
-        <div className="header-actions">
-          <span className="status" role="status">
-            <span
-              className={
-                "status-dot " +
-                (t.error || t.conflict
-                  ? "issue-dot"
-                  : t.demo || t.status !== "All changes saved"
-                    ? "sample-dot"
-                    : "")
-              }
-            />
-            {t.status}
-          </span>
-          <Button
-            variant="ghost"
-            className="account-button"
-            aria-label="Account"
-            onClick={() => {
-              setFormError("");
-              setModal("account");
-            }}
-          >
-            {t.user ? (
-              <span className="avatar">{t.user.email?.slice(0, 1).toUpperCase()}</span>
-            ) : (
-              <>
-                <span className="google-g">G</span>
-                <span>Sign in</span>
-              </>
-            )}
-          </Button>
-        </div>
-      </header>
+      <a href="#journal-main" className="skip">
+        Skip to content
+      </a>
       <Tabs
         value={tab}
         onValueChange={(v) => {
@@ -617,33 +603,68 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           window.scrollTo({ top: 0, behavior: "instant" });
         }}
       >
-        <main className="workspace">
-          {!t.user && (
-            <div className={"preview-banner" + (!t.demo && t.configured ? " sign-in-banner" : "")}>
-              <div>
-                <strong>{t.demo ? "Sample preview" : "Save your caffeine history"}</strong>
-                <span>
-                  {t.demo
-                    ? "Changes stay in this preview."
-                    : t.configured
-                      ? "Sync your journal across devices."
-                      : "Google sync is awaiting setup. Explore the working sample preview."}
-                </span>
-              </div>
-              <div className="banner-actions">
-                {!t.demo && t.configured && (
-                  <Button className="primary" disabled={busy} onClick={() => void run(t.login)}>
-                    Continue with Google
-                  </Button>
+        <header className="topbar">
+          <div className="bar-inner">
+            <Wordmark />
+            <TabsList className="bottom-nav" aria-label="Main navigation">
+              {[
+                { value: "today", label: "Today", Icon: Activity },
+                { value: "planner", label: "Planner", Icon: FlaskConical },
+                { value: "history", label: "History", Icon: HistoryIcon },
+                { value: "settings", label: "Settings", Icon: SlidersHorizontal },
+              ].map(({ value, label, Icon }) => (
+                <TabsTrigger key={value} value={value}>
+                  <Icon size={20} />
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <div className="header-actions">
+              <span className="status" role="status" data-sample={t.demo || undefined}>
+                <span
+                  className={
+                    "status-dot " +
+                    (t.error || t.conflict
+                      ? "issue-dot"
+                      : t.demo || t.status !== "All changes saved"
+                        ? "sample-dot"
+                        : "")
+                  }
+                />
+                {t.status}
+              </span>
+              {t.demo && (
+                <button className="exit-preview" onClick={requestLogout}>
+                  Exit preview
+                </button>
+              )}
+              <Button
+                variant="ghost"
+                className="account-button"
+                aria-label={t.user ? "Account" : "Sign in to your account"}
+                onClick={() => {
+                  setFormError("");
+                  setModal("account");
+                }}
+              >
+                {t.user ? (
+                  <span className="avatar">{t.user.email?.slice(0, 1).toUpperCase()}</span>
+                ) : (
+                  <>
+                    <span>Sign in</span>
+                  </>
                 )}
-                <Button
-                  variant="outline"
-                  onClick={() => (t.demo ? requestLogout() : t.startDemo())}
-                >
-                  {t.demo ? "Exit preview" : "Try sample"}
-                  <ArrowRight size={16} />
-                </Button>
-              </div>
+              </Button>
+            </div>
+          </div>
+        </header>
+        <main className="workspace" id="journal-main" tabIndex={-1}>
+          {!enabled && tab !== "today" && tab !== "settings" && (
+            <div className="notice guest-notice">
+              Sign in to keep your journal or explore the sample.
+              <Button variant="outline" onClick={t.startDemo}>
+                Try sample <ArrowRight />
+              </Button>
             </div>
           )}
           {t.loginNotice && (
@@ -693,156 +714,205 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           )}
           {enabled && timezoneNow !== p.timezone && (
             <div className="notice">
-              Your phone is in {timezoneNow}. Your journal uses {p.timezone}.
+              Your device is in {timezoneNow}. Your journal uses {p.timezone}.
               <Button
                 variant="outline"
                 onClick={() => void run(() => saveProfile({ ...p, timezone: timezoneNow }))}
               >
-                Use phone time zone
+                Use device time zone
               </Button>
             </div>
           )}
           <TabsContent value="today">
-            <div className="page-heading">
-              <div>
-                <p className="eyebrow">
-                  {new Intl.DateTimeFormat("en-US", {
-                    timeZone: p.timezone,
-                    weekday: "long",
-                    month: "long",
-                    day: "numeric",
-                  }).format(now)}
-                </p>
-                <h1>Today</h1>
-                <p>Caffeine levels and targets.</p>
-                <span className="streak-badge today-streak">
-                  <Activity size={15} /> {weekSummary.streak}-day logging streak
-                </span>
-              </div>
-              <Button className="primary desktop-log" onClick={() => openDrink()}>
-                <Plus />
-                Log caffeine
-              </Button>
-            </div>
-            <div className="dashboard-grid">
-              <section className="active-card">
-                <div className="row">
-                  <span>IN YOUR SYSTEM</span>
-                  <Activity size={20} />
-                </div>
-                <div className="big-number">
-                  {Math.round(current)}
-                  <span>mg</span>
-                </div>
-                <p>Estimated active caffeine</p>
-                <div className="active-footer">
-                  <span>
-                    {p.activeMin !== null && p.activeMax !== null
-                      ? "Preferred range " + p.activeMin + "–" + p.activeMax + " mg"
-                      : "Absorption + gradual clearance"}
-                  </span>
-                  {weightKg && <span>{(current / weightKg).toFixed(2)} mg/kg</span>}
-                </div>
-              </section>
-              <section className="card intake-card">
-                <span className="eyebrow">CONSUMED TODAY</span>
-                <h2 className="metric">
-                  {Math.round(total)} <small>mg</small>
-                </h2>
-                {p.dailyMax !== null && p.dailyMax > 0 ? (
-                  <>
-                    <Progress
-                      className="intake-progress"
-                      value={Math.min(100, (total / p.dailyMax) * 100)}
-                      aria-label="Daily caffeine maximum used"
-                    />
-                    <p className={total > p.dailyMax ? "warning" : ""}>
-                      {total > p.dailyMax
-                        ? Math.round(total - p.dailyMax) + " mg over your maximum"
-                        : Math.round(p.dailyMax - total) + " mg below your maximum"}
+            {!enabled ? (
+              <Welcome
+                configured={t.configured}
+                busy={busy}
+                login={() => void run(t.login)}
+                preview={t.startDemo}
+              />
+            ) : (
+              <>
+                <div className="page-heading today-heading">
+                  <div>
+                    <p className="eyebrow">
+                      <CalendarDays size={15} />
+                      {new Intl.DateTimeFormat("en-US", {
+                        timeZone: p.timezone,
+                        weekday: "long",
+                        month: "long",
+                        day: "numeric",
+                      }).format(now)}
                     </p>
-                    <span className="small">Your maximum: {p.dailyMax} mg</span>
-                  </>
-                ) : p.dailyMax === 0 ? (
-                  <p className="warning">Daily target is 0 mg; no scale shown.</p>
-                ) : (
-                  <>
-                    <p>No daily maximum set.</p>
-                    <button className="text-button" onClick={openProfile}>
-                      Set a personal target <ArrowUpRight size={14} />
-                    </button>
-                  </>
-                )}
-              </section>
-              <section className="card sleep-card">
-                <div className="row">
-                  <span className="eyebrow">AT BEDTIME</span>
-                  <Moon size={21} />
-                </div>
-                <h2>
-                  {Math.round(atBed)} <small>mg</small>
-                </h2>
-                <p>Estimated at {formatTime(bed, p.timezone)}</p>
-                <div className="sleep-target">
-                  {p.bedtimeMax === null ? (
-                    <button className="text-button" onClick={openProfile}>
-                      Set a bedtime ceiling <ArrowUpRight size={14} />
-                    </button>
-                  ) : p.bedtimeMax === 0 ? (
-                    <span>Approaches zero over time</span>
-                  ) : (
-                    <>
-                      <span className={atBed > p.bedtimeMax ? "warning" : "good"}>
-                        {atBed > p.bedtimeMax ? "Above" : "Within"} your {p.bedtimeMax} mg ceiling
+                    <h1>Today</h1>
+
+                    {weekSummary.streak > 0 && (
+                      <span className="streak-badge today-streak">
+                        <Flame size={15} />
+                        {weekSummary.streak}-day streak
                       </span>
-                      <span className="small">
-                        {below === null
-                          ? "Below ceiling: beyond 72-hour forecast"
-                          : below <= now
-                            ? "Below ceiling now"
-                            : "Below ceiling " +
-                              new Intl.DateTimeFormat("en-US", {
-                                timeZone: p.timezone,
-                                weekday: "short",
-                              }).format(below) +
-                              " at " +
-                              formatTime(below, p.timezone)}
+                    )}
+                  </div>
+                  <Button className="primary desktop-log" onClick={() => openDrink()}>
+                    <Plus />
+                    Log caffeine
+                  </Button>
+                </div>
+                <div className="dashboard-grid">
+                  <section
+                    className="active-card"
+                    data-large={Math.round(current) >= 1000 || undefined}
+                  >
+                    <CoffeeArt compact />
+                    <div className="stat-label">
+                      <Activity size={18} /> Active caffeine
+                    </div>
+                    <div className="big-number">
+                      {Math.round(current)}
+                      <span>mg</span>
+                    </div>
+
+                    <div className="active-footer">
+                      <span>
+                        {p.activeMin !== null && p.activeMax !== null
+                          ? "Preferred range " + p.activeMin + "–" + p.activeMax + " mg"
+                          : "Estimated now"}
                       </span>
-                    </>
-                  )}
+                      {weightKg && <span>{(current / weightKg).toFixed(2)} mg/kg</span>}
+                    </div>
+                  </section>
+                  <section className="card intake-card">
+                    <div className="stat-label">
+                      <Coffee size={18} />
+                      Consumed today
+                    </div>
+                    <h2 className="metric">
+                      {Math.round(total)} <small>mg</small>
+                    </h2>
+                    {p.dailyMax !== null && p.dailyMax > 0 ? (
+                      <>
+                        <Progress
+                          className="intake-progress"
+                          value={Math.min(100, (total / p.dailyMax) * 100)}
+                          aria-label="Daily caffeine maximum used"
+                        />
+                        <p className={total > p.dailyMax ? "warning" : ""}>
+                          {total > p.dailyMax
+                            ? Math.round(total - p.dailyMax) + " mg over your maximum"
+                            : Math.round(p.dailyMax - total) + " mg below your maximum"}
+                        </p>
+                        <span className="small">Daily limit · {p.dailyMax} mg</span>
+                      </>
+                    ) : p.dailyMax === 0 ? (
+                      <p className="warning">
+                        {total > 0
+                          ? Math.round(total) + " mg above your 0 mg limit"
+                          : "At your 0 mg limit"}
+                      </p>
+                    ) : (
+                      <>
+                        <p>No daily maximum set.</p>
+                        <button className="text-button" onClick={openProfile}>
+                          Set a personal target <ArrowUpRight size={14} />
+                        </button>
+                      </>
+                    )}
+                  </section>
+                  <section className="card sleep-card">
+                    <div className="stat-label">
+                      <Moon size={18} />
+                      At bedtime
+                    </div>
+                    <h2>
+                      {Math.round(atBed)} <small>mg</small>
+                    </h2>
+                    <p>
+                      <Timer size={14} /> {formatTime(bed, p.timezone)}
+                    </p>
+                    <div className="sleep-target">
+                      {p.bedtimeMax === null ? (
+                        <button className="text-button" onClick={openProfile}>
+                          Set a bedtime ceiling <ArrowUpRight size={14} />
+                        </button>
+                      ) : p.bedtimeMax === 0 ? (
+                        <span>Approaches zero over time</span>
+                      ) : (
+                        <>
+                          <span className={atBed > p.bedtimeMax ? "warning" : "good"}>
+                            {atBed > p.bedtimeMax ? "Above" : "Within"} your {p.bedtimeMax} mg
+                            ceiling
+                          </span>
+                          <span className="small">
+                            {below === null
+                              ? "Below ceiling: beyond 72-hour forecast"
+                              : below <= now
+                                ? "Below ceiling now"
+                                : "Below ceiling " +
+                                  new Intl.DateTimeFormat("en-US", {
+                                    timeZone: p.timezone,
+                                    weekday: "short",
+                                  }).format(below) +
+                                  " at " +
+                                  formatTime(below, p.timezone)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </section>
                 </div>
-              </section>
-            </div>
-            <div className="quick-actions">
-              <Button className="primary" onClick={() => openDrink()}>
-                <Plus />
-                Log caffeine
-              </Button>
-            </div>
-            <section className="card chart-card">
-              <div className="row">
-                <div>
-                  <p className="eyebrow">FROM CUP TO CLEARANCE</p>
-                  <h2>Your caffeine curve</h2>
+                <div className="today-grid">
+                  <section className="card chart-card">
+                    <div className="row">
+                      <div>
+                        <h2>Caffeine curve</h2>
+                      </div>
+                    </div>
+                    <Curve entries={entries} profile={p} now={now} />
+                    <div className="chart-footnote">
+                      <Info size={14} />
+                      <span>
+                        Estimated from your logged drinks using a {p.halfLife}-hour half-life.
+                      </span>
+                    </div>
+                  </section>
+                  <section className="card quick-log">
+                    <h2>Quick log</h2>
+                    <p className="section-description">Choose a drink to check the serving.</p>
+                    <div className="quick-list">
+                      {quickOptions.map(({ key, item }) => (
+                        <button type="button" key={key} onClick={() => openDrink(undefined, item)}>
+                          <DrinkIcon drink={item} />
+                          <span>
+                            {item.name}
+                            <small>{item.serving}</small>
+                          </span>
+                          <strong>{item.perServing} mg</strong>
+                          <ChevronRight size={16} />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 </div>
-              </div>
-              <Curve entries={entries} profile={p} now={now} />
-              <div className="chart-footnote">
-                <Info size={14} />
-                <span>Estimated from your logged drinks using a {p.halfLife}-hour half-life.</span>
-              </div>
-            </section>
-            <div className="lower-grid">
-              <section className="card journal-card">
-                <div className="row">
-                  <h2>Today’s journal</h2>
-                  <button className="text-button" onClick={() => setTab("history")}>
-                    All history <ArrowRight size={15} />
-                  </button>
+                <div className="lower-grid">
+                  <section className="card journal-card">
+                    <div className="row">
+                      <h2>Today’s journal</h2>
+                      <button
+                        className="text-button"
+                        onClick={() => {
+                          setSelectedDate("");
+                          setTab("history");
+                          window.scrollTo(0, 0);
+                        }}
+                      >
+                        All history <ArrowRight size={15} />
+                      </button>
+                    </div>
+                    {journal(today)}
+                  </section>
                 </div>
-                {journal(today)}
-              </section>
-            </div>
+              </>
+            )}
           </TabsContent>
           <TabsContent value="planner">
             <div className="page-heading">
@@ -857,19 +927,19 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
             </div>
             <div className="planner-grid">
               <section className="card">
-                <h2>Plan a drink</h2>
+                <h2>Choose a drink</h2>
                 <p className="section-description">This scenario does not change your journal.</p>
-                <div className="quick-preset-row" aria-label="Preset drinks">
+                <div className="quick-preset-row" role="group" aria-label="Preset drinks">
                   {presets
                     .filter((preset) => preset.id !== "custom")
                     .map((preset) => (
                       <button
                         type="button"
                         key={preset.id}
+                        aria-pressed={scenario.preset === preset.id}
                         onClick={() =>
                           setScenario({
-                            ...scenario,
-                            ...preset,
+                            ...fromFavorite(preset),
                             quantity: 1,
                             at: scenario.at,
                             preset: preset.id,
@@ -899,6 +969,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     if (!requireAccess()) return;
                     setConfirm({
                       title: "Log this drink as consumed?",
+                      label: "Log drink",
                       description:
                         Date.parse(scenario.at) > Date.now()
                           ? "This drink is planned for the future. Confirming records it as consumed now."
@@ -910,6 +981,10 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                             Date.parse(scenario.at) > Date.now()
                               ? new Date().toISOString()
                               : scenario.at,
+                        });
+                        setScenario({
+                          ...newDrink(),
+                          at: new Date(Date.now() + HOUR).toISOString(),
                         });
                         setMessage("Planned drink added to your journal.");
                       },
@@ -987,7 +1062,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
               <div>
                 <p className="eyebrow">HISTORY AND TRENDS</p>
                 <h1>Caffeine history</h1>
-                <p>See your intake patterns, peaks, and target days.</p>
+                <p>Compare daily totals and review your journal.</p>
               </div>
               <Choice
                 label="Summary period"
@@ -1062,14 +1137,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
               <div className="row">
                 <div>
                   <h2>Daily intake</h2>
-                  <p className="small">
-                    0 mg to {Math.round(historyScale)} mg
-                    {p.dailyMax !== null && p.dailyMax > 0 ? " maximum" : " logged high"}
-                  </p>
+                  <p className="small">0 mg to {Math.round(historyScale)} mg</p>
                 </div>
-                {p.dailyMax !== null && p.dailyMax > 0 && (
-                  <span className="small">Target: {p.dailyMax} mg</span>
-                )}
+                {p.dailyMax !== null && <span className="small">Target: {p.dailyMax} mg</span>}
               </div>
               <div className={days === "30" ? "bar-list long-period" : "bar-list"}>
                 {[...loggedDays].reverse().map((d) => (
@@ -1085,21 +1155,21 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                         : "") +
                       "; view journal"
                     }
-                    className={
-                      p.dailyMax !== null && p.dailyMax > 0 && d.total > p.dailyMax
-                        ? "over-limit"
-                        : ""
-                    }
-                    onClick={() => setSelectedDate(d.day)}
+                    className={p.dailyMax !== null && d.total > p.dailyMax ? "over-limit" : ""}
+                    aria-pressed={(selectedDate || today) === d.day}
+                    onClick={() => {
+                      setSelectedDate(d.day);
+                      document.getElementById("history-day")?.focus();
+                    }}
                   >
                     <span className="bar-track">
                       <span
                         style={{
-                          height: Math.max(2, Math.min(100, (d.total / historyScale) * 100)) + "%",
+                          height: (d.total / historyScale) * 100 + "%",
                         }}
                       />
                     </span>
-                    {p.dailyMax !== null && p.dailyMax > 0 && d.total > p.dailyMax && (
+                    {p.dailyMax !== null && d.total > p.dailyMax && (
                       <span className="bar-over">Over</span>
                     )}
                     <span className="bar-label">{d.day.slice(8)}</span>
@@ -1107,7 +1177,8 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 ))}
               </div>
               <p className="small">
-                Select a day to open its journal. Days are grouped in {p.timezone}.
+                {days === "30" && "Scroll across the chart for more days. "}Select a day to open its
+                journal. Days are grouped in {p.timezone}.
               </p>
               <details className="chart-details">
                 <summary>View daily totals as text</summary>
@@ -1131,7 +1202,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
             </section>
             <div className="lower-grid">
               <section className="card">
-                <div className="row journal-heading">
+                <div className="row journal-heading" id="history-day" tabIndex={-1}>
                   <h2>Daily journal</h2>
                   <Field
                     label="Journal date"
@@ -1208,7 +1279,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                         onClick={() => void run(t.login)}
                         disabled={!t.configured || busy}
                       >
-                        <span className="google-g">G</span>Continue with Google
+                        Continue with Google
                       </Button>
                     )}
                   </div>
@@ -1290,6 +1361,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                             const imported = parseBackup(await file.text());
                             setConfirm({
                               title: "Import this backup?",
+                              label: "Import backup",
                               description:
                                 "Merge " +
                                 imported.length +
@@ -1315,6 +1387,8 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                         onClick={() =>
                           setConfirm({
                             title: "Permanently delete your account?",
+                            label: "Delete my account",
+                            danger: true,
                             description:
                               "This removes your profile, journal, saved drinks, and Google-linked app account. It cannot be undone. Your Google account itself is unaffected.",
                             action: async () => {
@@ -1347,7 +1421,17 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                           <Button
                             variant="ghost"
                             aria-label={"Remove saved drink " + f.name}
-                            onClick={() => void run(() => removeFavorite(r))}
+                            onClick={() =>
+                              setConfirm({
+                                title: "Remove saved drink?",
+                                label: "Remove drink",
+                                danger: true,
+                                description:
+                                  f.name +
+                                  " will leave your saved drinks. Your logged servings stay in the journal.",
+                                action: () => removeFavorite(r),
+                              })
+                            }
                           >
                             <Trash2 size={16} />
                           </Button>
@@ -1360,7 +1444,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     </p>
                   )}
                 </section>
-                <section className="card model-explainer">
+                <section tabIndex={-1} className="card model-explainer">
                   <h2>How estimates work</h2>
                   <p>
                     We add each drink’s estimated absorption and gradual clearance. The starting
@@ -1386,24 +1470,19 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
             </div>
           </TabsContent>
           <footer className="page-footer">
-            <Coffee size={16} />
-            <span>Track caffeine. Plan your day.</span>
-            <button onClick={() => setTab("settings")}>About the estimate</button>
+            <span>CafLife · Caffeine levels are estimates.</span>
+            <button
+              onClick={() => {
+                setTab("settings");
+                requestAnimationFrame(() =>
+                  document.querySelector<HTMLElement>(".model-explainer")?.focus(),
+                );
+              }}
+            >
+              How estimates work
+            </button>
           </footer>
         </main>
-        <TabsList className="bottom-nav" aria-label="Main navigation">
-          {[
-            { value: "today", label: "Today", Icon: Activity },
-            { value: "planner", label: "Planner", Icon: FlaskConical },
-            { value: "history", label: "History", Icon: HistoryIcon },
-            { value: "settings", label: "Settings", Icon: SlidersHorizontal },
-          ].map(({ value, label, Icon }) => (
-            <TabsTrigger key={value} value={value}>
-              <Icon size={20} />
-              {label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
       </Tabs>
       <Dialog
         open={modal !== null}
@@ -1428,7 +1507,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           </DialogTitle>
           <DialogDescription>
             {modal === "caffeine"
-              ? "Enter the serving size and caffeine shown on the label."
+              ? editing
+                ? "Update the drink details below."
+                : "Choose a drink or enter your own."
               : modal === "profile"
                 ? "Set up your routine. Personal measurements and targets are optional."
                 : modal === "install"
@@ -1439,7 +1520,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           </DialogDescription>
           {modal === "caffeine" && (
             <form
-              className="form-stack"
+              className="form-stack drink-form"
               onSubmit={(e) => {
                 e.preventDefault();
                 void run(saveDrink);
@@ -1461,7 +1542,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                             onClick={() =>
                               setDrink({
                                 ...drink,
-                                ...(r.data as Favorite),
+                                ...fromFavorite(r.data as Favorite),
                                 preset: "favorite",
                               })
                             }
@@ -1474,6 +1555,28 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     </div>
                   )}
                 </>
+              )}
+              {!editing && (
+                <div className="quick-preset-row" role="group" aria-label="Drink presets">
+                  {presets
+                    .filter((x) => x.id !== "custom")
+                    .map((x) => (
+                      <button
+                        type="button"
+                        key={x.id}
+                        aria-pressed={drink.preset === x.id}
+                        onClick={() =>
+                          setDrink({
+                            ...drink,
+                            ...fromFavorite(x),
+                            preset: x.id,
+                          })
+                        }
+                      >
+                        {x.name}
+                      </button>
+                    ))}
+                </div>
               )}
               {drinkFields(drink, setDrink)}
               <div className="scenario-dose">
@@ -1576,7 +1679,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     disabled={!t.configured || busy}
                     onClick={() => void run(t.login)}
                   >
-                    <span className="google-g">G</span>Continue with Google
+                    Continue with Google
                   </Button>
                   {!t.configured && (
                     <p className="setup-note">
@@ -1620,6 +1723,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               disabled={busy}
+              className={confirm?.danger ? "danger-action" : ""}
               onClick={() =>
                 void run(async () => {
                   await confirm?.action();
@@ -1627,7 +1731,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 })
               }
             >
-              {busy ? "Working…" : "Confirm"}
+              {busy ? "Working…" : confirm?.label}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1671,7 +1775,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       {message && (
         <div className="toast" role="status">
           <span>{message}</span>
-          {undo && (
+          {undo && message === "Entry removed." && (
             <button
               onClick={() =>
                 void run(async () => {

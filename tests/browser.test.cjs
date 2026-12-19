@@ -189,7 +189,7 @@ test("Undo is cleared when leaving a journal", async (t) => {
   await page.locator('[aria-label^="Delete "]').first().click();
   await button("Undo").waitFor();
   await button("Exit preview").click();
-  await button("Confirm").click();
+  await button("Leave preview").click();
   await button("Try sample").click();
   assert.equal(
     await button("Undo").count(),
@@ -286,4 +286,87 @@ test("Google cancellation shows a retry and removes sensitive callback parameter
     .getByRole("dialog")
     .getByRole("button", { name: /Continue with Google/ })
     .waitFor();
+});
+test("Signed-out estimate responds to keyboard input and keeps Google sign-in available", async (t) => {
+  const { page, button } = await open(t, { auth: true });
+  await button("Continue with Google").waitFor();
+  const slider = page.getByRole("slider", { name: /After/ });
+  const estimate = page.locator(".taster-output strong");
+  const initial = await estimate.textContent();
+  await slider.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.notEqual(await estimate.textContent(), initial);
+  await page.locator(".drink-options").getByText("Espresso").click();
+  assert.equal(
+    await page
+      .locator(".drink-options [aria-pressed=true]")
+      .innerText()
+      .then((s) => s.split("\n")[0]),
+    "Espresso",
+  );
+  await button("Sign in to your account").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Continue with Google/ })
+    .waitFor();
+});
+test("Dashboard starts below the header and logging is visible without scrolling", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  for (const width of [320, 390, 768, 960, 1360]) {
+    await page.setViewportSize({ width, height: 780 });
+    const header = await page.locator(".topbar").boundingBox();
+    const log = await button("Log caffeine").boundingBox();
+    assert.ok(
+      log.y >= header.y + header.height && log.y + log.height < 700,
+      "Log button location at " + width,
+    );
+    assert.ok(
+      await page
+        .locator("main")
+        .evaluate(
+          (el) =>
+            el.offsetWidth >= innerWidth * 0.8 &&
+            document.documentElement.scrollWidth <= innerWidth,
+        ),
+    );
+  }
+});
+test("Logging a plan clears the extra forecast and adds the dose once", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  const total = page.locator(".intake-card h2");
+  const initial = parseInt(await total.textContent());
+  await page.getByRole("tab", { name: "Planner" }).click();
+  await button("Espresso").click();
+  await button("I drank this").click();
+  await button("Log drink").click();
+  await page.getByText("Planned drink added to your journal.").waitFor();
+  assert.equal(await button("I drank this").isDisabled(), true);
+  assert.equal(await page.locator(".chart-legend").count(), 0);
+  await page.getByRole("tab", { name: "Today" }).click();
+  assert.equal(parseInt(await total.textContent()), initial + 63);
+});
+test("Quick logging prefills a reviewable entry and History preserves over-limit differences", async (t) => {
+  const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  for (const [date, dose] of [
+    ["2029-12-30", 300],
+    ["2029-12-31", 600],
+  ]) {
+    await page.locator(".quick-list").getByText("Espresso").click();
+    const dialog = page.getByRole("dialog");
+    const field = dialog.getByLabel("mg per serving");
+    assert.equal(await field.inputValue(), "63");
+    await field.fill(String(dose));
+    await dialog.getByLabel("Consumed date & time").fill(date + "T12:00");
+    await button("Log only").click();
+    await dialog.waitFor({ state: "hidden" });
+    await button("Dismiss notification").click();
+  }
+  await page.getByRole("tab", { name: "History" }).click();
+  const bars = page.locator(".over-limit .bar-track span");
+  const heights = await bars.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+  assert.equal(heights.length, 2);
+  assert.ok(heights[0] > 0 && Math.abs(2 * heights[0] - heights[1]) < 1);
+  await page.locator(".bar-list button").first().click();
+  await button("Back to today").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "history-day");
 });

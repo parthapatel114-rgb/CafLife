@@ -10,6 +10,7 @@ import {
   CartesianGrid,
   ReferenceLine,
   ReferenceArea,
+  ReferenceDot,
 } from "recharts";
 import {
   amountAt,
@@ -39,7 +40,10 @@ export function Curve({
     () => nextClock(now, profile.bedtime, profile.timezone),
     [now, profile.bedtime, profile.timezone],
   );
-  const start = planning ? now : nextClock(now, "07:00", profile.timezone) - 24 * HOUR,
+  // Show recent drinks even just after midnight. Jump ahead for a distant bedtime.
+  const recent = Math.floor(now / HOUR) * HOUR - 8 * HOUR;
+  const [lookAhead, setLookAhead] = useState(false);
+  const start = planning || lookAhead ? now : recent,
     end = start + 24 * HOUR;
   const selected = Math.min(end, Math.max(start, inspected ?? now));
   const actuals = useMemo(
@@ -71,45 +75,51 @@ export function Curve({
     }),
     [entries, selected, profile.halfLife, scenario],
   );
-  const ticks = Array.from({ length: 49 }, (_, i) => start + i * 30 * 60000);
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: profile.timezone,
+    weekday: "short",
+  });
+  const ticks = Array.from({ length: 5 }, (_, i) => start + i * 6 * HOUR);
   const sliderMax = Math.round((end - start) / 300000),
     sliderValue = Math.round((Math.min(end, Math.max(start, selected)) - start) / 300000);
   return (
     <>
-      <div className="curve-markers" aria-label="Timeline markers">
-        <button type="button" className="marker-now" onClick={() => setSelected(null)}>
-          <span>
-            <i />
-            Now
-          </span>
-          <strong>{formatTime(now, profile.timezone)}</strong>
+      <div className="curve-markers" role="group" aria-label="Inspect your caffeine level">
+        <button
+          type="button"
+          aria-pressed={inspected === null}
+          onClick={() => {
+            setLookAhead(false);
+            setSelected(null);
+          }}
+        >
+          Now
         </button>
         <button
           type="button"
-          className="marker-bedtime"
-          onClick={() => setSelected(bed)}
-          disabled={bed > end}
+          aria-pressed={inspected === bed}
+          onClick={() => {
+            setLookAhead(bed > recent + 24 * HOUR);
+            setSelected(bed);
+          }}
         >
-          <span>
-            <i />
-            Bedtime
-          </span>
-          <strong>{formatTime(bed, profile.timezone)}</strong>
-          {bed > end && <small>After this timeline</small>}
+          Bedtime
         </button>
       </div>
-      <div className="chart-legend">
-        <span>
-          <i />
-          Estimated caffeine
-        </span>
-        {scenario && (
+      {scenario && (
+        <div className="chart-legend">
           <span>
-            <i className="scenario-dot" />
-            With planned drink
+            <i />
+            Estimated caffeine
           </span>
-        )}
-      </div>
+          {scenario && (
+            <span>
+              <i className="scenario-dot" />
+              With planned drink
+            </span>
+          )}
+        </div>
+      )}
       <div
         className="curve"
         role="img"
@@ -120,7 +130,7 @@ export function Curve({
           const index = Math.max(0, Math.min(288, Math.round(fraction * 288)));
           if (points[index]) setSelected(points[index].t);
         }}
-        aria-label="Interactive caffeine estimate chart. Tap the curve to inspect a time."
+        aria-label="Estimated active caffeine in milligrams over 24 hours. Tap the curve or use the time slider."
       >
         <ResponsiveContainer
           width="100%"
@@ -130,11 +140,11 @@ export function Curve({
           <ComposedChart
             data={points}
             margin={{ top: 12, right: 12, bottom: 8, left: 0 }}
-            accessibilityLayer
+            accessibilityLayer={false}
           >
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--chart)" stopOpacity={0.2} />
+                <stop offset="0%" stopColor="var(--chart)" stopOpacity={0.32} />
                 <stop offset="100%" stopColor="var(--chart)" stopOpacity={0.015} />
               </linearGradient>
             </defs>
@@ -157,9 +167,13 @@ export function Curve({
                 fillOpacity={0.055}
               />
             )}
-            <ReferenceLine x={now} stroke="var(--chart)" strokeDasharray="4 4" />
-            {bed <= end && <ReferenceLine x={bed} stroke="var(--gold)" strokeDasharray="3 5" />}
-            <ReferenceLine x={selected} stroke="var(--foreground)" strokeDasharray="2 2" />
+            {selected !== now && (
+              <ReferenceLine x={now} stroke="var(--chart)" strokeDasharray="4 4" />
+            )}
+            {bed <= end && selected !== bed && (
+              <ReferenceLine x={bed} stroke="var(--gold)" strokeDasharray="3 5" />
+            )}
+            <ReferenceLine x={selected} stroke="var(--chart)" strokeDasharray="4 4" />
             <Area
               dataKey="actual"
               name="Estimated caffeine"
@@ -181,30 +195,28 @@ export function Curve({
                 isAnimationActive={false}
               />
             )}
+            <ReferenceDot
+              x={selected}
+              y={selectedPoint.actual}
+              r={6}
+              stroke="var(--background)"
+              strokeWidth={2}
+              fill="var(--chart)"
+            />
           </ComposedChart>
         </ResponsiveContainer>
       </div>
-      <div className="chart-inspector">
-        <div>
-          <span className="eyebrow">INSPECTING</span>
-          <strong>{formatTime(selected, profile.timezone)}</strong>
-        </div>
-        <div>
-          <span>Estimated</span>
-          <strong>{Math.round(selectedPoint.actual)} mg</strong>
-        </div>
-        {scenario && (
-          <div>
-            <span>With planned drink</span>
-            <strong>{Math.round(selectedPoint.scenario ?? 0)} mg</strong>
-          </div>
-        )}
+      <div className="chart-inspector" aria-live="polite">
+        <strong>{formatTime(selected, profile.timezone)}</strong>
+        {weekday.format(selected)}
+        <span>{Math.round(selectedPoint.actual)} mg active</span>
+        {scenario && <span>{Math.round(selectedPoint.scenario ?? 0)} mg planned</span>}
       </div>
       <div className="chart-slider-wrap">
         <div className="chart-slider-labels">
-          <span>{formatTime(start, profile.timezone)}</span>
-          <strong>{formatTime(selected, profile.timezone)}</strong>
-          <span>Next {formatTime(end, profile.timezone)}</span>
+          {ticks.map((t) => (
+            <span key={t}>{formatTime(t, profile.timezone)}</span>
+          ))}
         </div>
         <label className="chart-slider">
           <span className="sr-only">Inspect a time in the chart</span>
@@ -214,7 +226,7 @@ export function Curve({
             max={sliderMax}
             step="1"
             value={sliderValue}
-            aria-valuetext={`${formatTime(selected, profile.timezone)}, ${Math.round(selectedPoint.actual)} milligrams`}
+            aria-valuetext={`${weekday.format(selected)} ${formatTime(selected, profile.timezone)}, ${Math.round(selectedPoint.actual)} milligrams`}
             onChange={(e) => setSelected(start + Number(e.target.value) * 300000)}
           />
         </label>
@@ -239,7 +251,9 @@ export function Curve({
                 .filter((_, i) => i % 6 === 0)
                 .map((p) => (
                   <tr key={p.t}>
-                    <td>{formatTime(p.t, profile.timezone)}</td>
+                    <td>
+                      {weekday.format(p.t)} {formatTime(p.t, profile.timezone)}
+                    </td>
                     <td>{Math.round(p.actual)} mg</td>
                     {scenario && <td>{Math.round(p.scenario ?? 0)} mg</td>}
                   </tr>

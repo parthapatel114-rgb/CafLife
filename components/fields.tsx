@@ -20,8 +20,17 @@ export function Field({
   return (
     <div className={"field" + (temporal ? " temporal-field" : "")}>
       <label htmlFor={id}>{label}</label>
-      <input id={id} {...props} />
-      {hint && <p className="field-hint">{hint}</p>}
+      <input
+        id={id}
+        aria-describedby={hint ? id + "-hint" : undefined}
+        name={label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
+        {...props}
+      />
+      {hint && (
+        <p id={id + "-hint"} className="field-hint">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

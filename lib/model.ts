@@ -66,11 +66,15 @@ export const defaults = (): Profile => ({
   onboarded: false,
   theme: "light",
 });
-function absorption(halfLife: number) {
+function modelRates(halfLife: number) {
   const ke = Math.LN2 / halfLife,
     ka = 4;
   const peak = Math.log(ka / ke) / (ka - ke);
   const scale = 1 / (Math.exp(-ke * peak) - Math.exp(-ka * peak));
+  return { ke, ka, scale };
+}
+function absorption(halfLife: number) {
+  const { ke, ka, scale } = modelRates(halfLife);
   return (hours: number) =>
     hours <= 0 ? 0 : scale * (Math.exp(-ke * hours) - Math.exp(-ka * hours));
 }
@@ -80,11 +84,8 @@ export function doseAt(dose: number, elapsedHours: number, halfLife = 5) {
 // Precompute each timestamp once. Old doses share two exponential tails,
 // so sampling a forecast costs O(entries + samples) after sorting.
 export function timeline(entries: Caffeine[], start: number, count: number, halfLife = 5) {
-  const step = 300000,
-    ke = Math.LN2 / halfLife,
-    ka = 4;
-  const peak = Math.log(ka / ke) / (ka - ke);
-  const scale = 1 / (Math.exp(-ke * peak) - Math.exp(-ka * peak));
+  const step = 300000;
+  const { ke, ka, scale } = modelRates(halfLife);
   const slow = Math.exp((-ke * step) / HOUR),
     fast = Math.exp((-ka * step) / HOUR);
   const doses = entries

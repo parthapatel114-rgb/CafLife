@@ -65,13 +65,32 @@ async function open(t, options = {}) {
     ? { url: "https://mock.supabase.co", key: "local-dummy" }
     : { url: "", key: "" };
   let pulls = 0;
+  const writes = [];
+  const owner = randomUUID();
   await ctx.route("**/*", async (route) => {
     const u = new URL(route.request().url());
     if (u.href === root + "api/config") return route.fulfill({ json: config });
     if (u.href.startsWith(root)) return route.continue();
+    if (
+      options.newAccount &&
+      u.origin === config.url &&
+      u.pathname === "/rest/v1/rpc/save_journal_entry"
+    ) {
+      const payload = route.request().postDataJSON();
+      writes.push(payload);
+      const record = {
+        id: payload.record_id,
+        kind: payload.record_kind,
+        data: payload.record_data,
+        deleted: payload.is_deleted,
+        revision: writes.length,
+      };
+      return route.fulfill({ json: { conflict: false, record } });
+    }
     if (u.origin === config.url && u.pathname === "/rest/v1/records") {
       pulls++;
       await delay(250);
+      if (options.newAccount) return route.fulfill({ json: [] });
       return route.fulfill({
         json: [
           {
@@ -105,7 +124,7 @@ async function open(t, options = {}) {
   if (options.session) {
     const session = {
       user: {
-        id: randomUUID(),
+        id: owner,
         email: "review@example.invalid",
         app_metadata: { provider: "google" },
         user_metadata: {},
@@ -130,7 +149,7 @@ async function open(t, options = {}) {
     await button("Try sample").click();
     await page.locator(".recharts-surface").first().waitFor();
   }
-  return { page, button, errors, pulls: () => pulls };
+  return { page, button, errors, owner, writes, pulls: () => pulls };
 }
 test("Returning user automatically gets the saved profile before setup", async (t) => {
   const { page, pulls } = await open(t, { auth: true, session: true });
@@ -228,4 +247,43 @@ test("The first online visit installs a complete shell for a cold offline start"
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Try sample" }).click({ timeout: 5000 });
   await page.locator(".chart-inspector").waitFor({ timeout: 5000 });
+});
+test("New account first pulls, onboards, and saves a drink under the same owner", async (t) => {
+  const { page, button, pulls, writes, owner } = await open(t, {
+    auth: true,
+    session: true,
+    newAccount: true,
+  });
+  await page.getByRole("heading", { name: "Set preferences" }).waitFor();
+  assert.ok(pulls() > 0);
+  await button("Save my preferences").click();
+  await page.getByText("All changes saved", { exact: true }).waitFor();
+  await button("Log caffeine").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("New account coffee");
+  await dialog.getByLabel("Serving size").fill("Cup");
+  await dialog.getByLabel("mg per serving").fill("95");
+  await button("Log only").click();
+  await page.locator(".journal-row").getByText("New account coffee").waitFor();
+  await page.getByText("All changes saved", { exact: true }).waitFor();
+  assert.deepEqual(
+    writes.map((w) => [w.journal_owner, w.record_kind]),
+    [
+      [owner, "profile"],
+      [owner, "caffeine"],
+    ],
+  );
+});
+test("Google cancellation shows a retry and removes sensitive callback parameters", async (t) => {
+  const { page } = await open(t, {
+    auth: true,
+    query: "?error=access_denied&error_description=cancelled#sb=auth",
+  });
+  await page.getByRole("alert").getByRole("button", { name: "Try again" }).waitFor();
+  assert.equal(page.url(), root);
+  await page.getByRole("alert").getByRole("button", { name: "Try again" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Continue with Google/ })
+    .waitFor();
 });

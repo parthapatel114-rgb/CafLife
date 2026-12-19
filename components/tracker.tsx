@@ -298,6 +298,15 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     setMessage("Saved drink removed.");
   };
   const profileId = records.find((r) => r.kind === "profile")?.id;
+  const waitingForProfile = !!t.user && !t.loaded && !profileId;
+  const openProfile = () => {
+    if (!requireAccess()) return;
+    if (waitingForProfile) {
+      setMessage("Connect and sync to check for saved preferences first.");
+      return;
+    }
+    setModal("profile");
+  };
   const profileRevision = records.find((r) => r.kind === "profile")?.revision ?? 0;
   const saveProfile = async (value: typeof p, revision = profileRevision) => {
     await t.change("profile", value, profileId, false, revision);
@@ -311,8 +320,8 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       title: t.demo ? "Leave the sample preview?" : "Sign out on this device?",
       description: t.demo
         ? "Sample changes will be discarded."
-        : t.state.pending.length
-          ? "You have unsynced changes. Export a backup or sync before signing out. Continuing discards them on this device."
+        : t.state.pending.length || t.state.rejected?.length
+          ? "Unsynced changes will stay on this device for this account. Sign back in to recover them or export a backup before clearing browser data."
           : "Your local journal cache will be cleared. Your synced records remain in your account.",
       action: async () => {
         await t.logout();
@@ -759,10 +768,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 ) : (
                   <>
                     <p>No daily maximum set.</p>
-                    <button
-                      className="text-button"
-                      onClick={() => requireAccess() && setModal("profile")}
-                    >
+                    <button className="text-button" onClick={openProfile}>
                       Set a personal target <ArrowUpRight size={14} />
                     </button>
                   </>
@@ -779,10 +785,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 <p>Estimated at {formatTime(bed, p.timezone)}</p>
                 <div className="sleep-target">
                   {p.bedtimeMax === null ? (
-                    <button
-                      className="text-button"
-                      onClick={() => requireAccess() && setModal("profile")}
-                    >
+                    <button className="text-button" onClick={openProfile}>
                       Set a bedtime ceiling <ArrowUpRight size={14} />
                     </button>
                   ) : p.bedtimeMax === 0 ? (
@@ -1151,7 +1154,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
             </div>
             <div className="settings-grid">
               <section className="card">
-                {t.user && !t.loaded && !profileId ? (
+                {waitingForProfile ? (
                   <p role="status">
                     Waiting for your saved preferences. Connect and sync before setting up your
                     profile.
@@ -1192,7 +1195,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                       <>
                         <Button variant="outline" onClick={() => void t.sync()}>
                           <RefreshCw />
-                          Retry sync · {t.state.pending.length} pending
+                          {t.error ? "Retry sync" : "Sync now"} · {t.state.pending.length} pending
                         </Button>
                         <Button variant="outline" onClick={requestLogout}>
                           <LogOut />
@@ -1425,12 +1428,14 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
           </DialogTitle>
           <DialogDescription>
             {modal === "caffeine"
-              ? "Choose a drink, check the caffeine, and make it yours."
+              ? "Enter the serving size and caffeine shown on the label."
               : modal === "profile"
                 ? "Set up your routine. Personal measurements and targets are optional."
                 : modal === "install"
-                  ? "Install Caffeine Tracker on your iPhone."
-                  : "Sign in with Google to save and sync your own data."}
+                  ? "Install CafLife on your iPhone."
+                  : t.user
+                    ? "Manage your journal on this device."
+                    : "Sign in with Google to save and sync your own data."}
           </DialogDescription>
           {modal === "caffeine" && (
             <form
@@ -1539,7 +1544,10 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
               {t.user ? (
                 <>
                   <p>{t.user.email}</p>
-                  <p className="small">{t.state.pending.length} pending changes on this device.</p>
+                  <p className="small">
+                    {t.state.pending.length} pending changes on this device.
+                    {!!t.state.rejected?.length && " Check Settings for changes needing repair."}
+                  </p>
                   <Button
                     variant="outline"
                     disabled={busy}
@@ -1648,10 +1656,14 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
               </pre>
             </div>
           </div>
-          <Button onClick={() => void run(() => t.resolve(true))}>
+          <Button disabled={busy} onClick={() => void run(() => t.resolve(true))}>
             Keep this device’s version
           </Button>
-          <Button variant="outline" onClick={() => void run(() => t.resolve(false))}>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => void run(() => t.resolve(false))}
+          >
             Use synced version
           </Button>
         </DialogContent>

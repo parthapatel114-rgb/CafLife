@@ -15,7 +15,6 @@ import {
   ArrowUpRight,
   ArrowRight,
   RefreshCw,
-  Star,
   Trash2,
   Pencil,
   Download,
@@ -971,6 +970,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                               });
                             }}
                           >
+                            <DrinkIcon drink={preset} />
                             {preset.name}
                           </button>
                         ))}
@@ -1612,7 +1612,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                               })
                             }
                           >
-                            <Star size={14} />
+                            <DrinkIcon drink={r.data as Favorite} />
                             {(r.data as Favorite).name}
                           </button>
                         ))}
@@ -1638,6 +1638,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                           })
                         }
                       >
+                        <DrinkIcon drink={x} />
                         {x.name}
                       </button>
                     ))}

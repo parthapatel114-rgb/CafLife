@@ -768,10 +768,6 @@ input[type="range"] {
   font-size: 14px;
   font-weight: 430;
 }
-.plan-choice .drink-art {
-  width: 56px;
-  height: 56px;
-}
 .plan-quantity {
   margin: 16px 0;
 }
@@ -1062,16 +1058,15 @@ td {
 .dot-separator {
   padding: 0 6px;
 }
-.drink-art,
 .drink-icon {
-  width: 45px;
-  height: 45px;
+  width: 24px;
+  height: 24px;
   flex: none;
-}
-.drink-icon {
-  display: inline-grid;
-  place-items: center;
   color: var(--primary);
+}
+.quick-preset-row .drink-icon {
+  width: 20px;
+  height: 20px;
 }
 .quick-list {
   display: grid;
@@ -1307,9 +1302,23 @@ td {
 .quick-preset-row button {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   max-width: 100%;
   overflow-wrap: anywhere;
+  text-align: start;
+  padding-inline: 10px 12px;
+}
+.quick-preset-row[role="group"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9.25rem, 46%), 1fr));
+  gap: 8px;
+}
+.quick-preset-row[role="group"] button {
+  min-width: 0;
+  color: var(--foreground);
+}
+.quick-preset-row button[aria-pressed="true"] {
+  color: var(--primary);
 }
 .save-also {
   min-height: 44px;
@@ -1783,11 +1792,6 @@ td {
   }
   .journal-dose {
     min-width: 52px;
-  }
-  .drink-art,
-  .drink-icon {
-    width: 39px;
-    height: 39px;
   }
   .journal-actions {
     margin-inline-end: -10px;

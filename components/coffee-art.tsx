@@ -1,92 +1,41 @@
 import { useId } from "react";
-import { CupSoda, Zap, GlassWater } from "lucide-react";
+import { Coffee, CupSoda, GlassWater, Leaf, createLucideIcon } from "lucide-react";
 import type { Favorite } from "@/lib/model";
 
-export function DrinkIcon({ drink }: { drink: Favorite }) {
-  const type = drink.category ?? "Coffee";
-  const tea = type === "Tea",
-    shot = /espresso/i.test(drink.name),
-    green = /green|matcha/i.test(drink.name);
-  if (!tea && type !== "Coffee") {
-    const Icon = type === "Soda" ? CupSoda : type === "Energy drink" ? Zap : GlassWater;
-    return (
-      <span aria-hidden="true" className="drink-icon">
-        <Icon size={22} />
-      </span>
-    );
+// Match Lucide’s 24-unit grid. Each silhouette has one distinguishing detail.
+const Espresso = createLucideIcon("Espresso", [
+  ["path", { d: "M4 6h12v4a6 6 0 0 1-12 0zM16 7h2a3 3 0 0 1 0 6h-2.8", key: "cup" }],
+  ["path", { d: "M3 20h16", key: "saucer" }],
+]);
+const TeaBag = createLucideIcon("TeaBag", [
+  ["path", { d: "M5 10l4-4h6l4 4v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z", key: "bag" }],
+  ["path", { d: "M12 10V5a3 3 0 0 1 3-3h1M9 16h6", key: "string" }],
+]);
+const EnergyCan = createLucideIcon("EnergyCan", [
+  ["path", { d: "M7 2h10M7 5h10l1 2v12l-1 3H7l-1-3V7z", key: "can" }],
+  ["path", { d: "M13 9.5 10 14h4l-3 4", key: "bolt" }],
+]);
+
+function drinkSymbol({ name, category }: Favorite) {
+  switch (category) {
+    case "Tea":
+      return /green|matcha/i.test(name) ? Leaf : TeaBag;
+    case "Energy drink":
+      return EnergyCan;
+    case "Soda":
+      return CupSoda;
+    case "Other":
+      return GlassWater;
+    default:
+      return /espresso/i.test(name) ? Espresso : Coffee;
   }
-  return (
-    <svg viewBox="0 0 52 48" className="drink-art" aria-hidden="true">
-      <ellipse cx="25" cy="42" rx="21" ry="4" fill="#594832" opacity=".12" />
-      <path d="M3 37q23 10 45 0Q26 54 3 37Z" fill={tea ? "#a4c6b6" : "#c7b5a4"} />
-      <ellipse
-        cx="25"
-        cy="37"
-        rx="22"
-        ry="4"
-        fill={tea ? "#d3e6d5" : "#eee4da"}
-        stroke={tea ? "#85a89d" : "#bfae9c"}
-      />
-      <g transform={shot ? "translate(4 9) scale(.82)" : undefined}>
-        <path
-          d="M38 18c16-4 11 12-2 12"
-          fill="none"
-          stroke={tea ? "#6d9188" : "#a8947d"}
-          strokeWidth="4"
-        />
-        <path
-          d="M6 15 Q6 39 23 39 Q40 39 40 15Z"
-          fill={tea ? "#86b6a8" : shot ? "#bc8261" : "#ceaf91"}
-          stroke={tea ? "#598978" : "#95745b"}
-          strokeWidth="1.15"
-        />
-        <path
-          d="M7 15 Q10 35 21 38 Q29 39 34 33 Q25 34 24 16Z"
-          fill={tea ? "#cee2cf" : shot ? "#f2d2ad" : "#f4e1c9"}
-        />
-        <ellipse
-          cx="23"
-          cy="15"
-          rx="17"
-          ry="6"
-          fill={green ? "#a0b451" : tea ? "#b9682a" : "#6e361a"}
-          stroke={tea ? "#deeddf" : "#fff3df"}
-          strokeWidth="2.4"
-        />
-        <path
-          d="M10 15q6-7 24-2"
-          stroke={tea ? "#ebdd94" : "#ce8144"}
-          strokeWidth="2"
-          fill="none"
-        />
-        <path
-          d="M13 22q2 7 4 8"
-          fill="none"
-          stroke="#fff"
-          opacity=".85"
-          strokeLinecap="round"
-          strokeWidth="2"
-        />
-      </g>
-      {tea ? (
-        <>
-          <path d="M28 14q11 4 9 11" fill="none" stroke="#584f3c" />
-          <path d="m34 24 5 1-1 7-6-1Z" fill="#fff1d4" stroke="#817b56" />
-        </>
-      ) : (
-        !shot && (
-          <path
-            d="M16 8C11 4 19 4 17 1M24 7C20 3 27 3 25 0"
-            fill="none"
-            stroke="#9b8978"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          />
-        )
-      )}
-    </svg>
-  );
 }
+
+export function DrinkIcon({ drink }: { drink: Favorite }) {
+  const Icon = drinkSymbol(drink);
+  return <Icon className="drink-icon" aria-hidden="true" />;
+}
+
 export function Wordmark() {
   return (
     <span className="brand">

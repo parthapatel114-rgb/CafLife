@@ -3,6 +3,11 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Choice } from "./fields";
 import { type Profile, validate } from "@/lib/model";
+// Postgres JSONB can reorder keys when it acknowledges a profile edit.
+function sameProfile(a: Profile, b: Profile) {
+  const keys = Object.keys(a) as (keyof Profile)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
 const timezoneOptions = (current: string) => {
   const intl = Intl as typeof Intl & {
     supportedValuesOf?: (key: string) => string[];
@@ -52,9 +57,9 @@ export function ProfileForm({
     setFeet(value.height === null ? "" : String(Math.floor(value.height / 12)));
     setInches(value.height === null ? "" : String(Math.round((value.height % 12) * 10) / 10));
   };
-  const different = JSON.stringify(profile) !== JSON.stringify(baseline.profile);
-  const dirty = JSON.stringify(p) !== JSON.stringify(baseline.profile);
-  const stale = different && dirty && JSON.stringify(p) !== JSON.stringify(profile);
+  const different = !sameProfile(profile, baseline.profile);
+  const dirty = !sameProfile(p, baseline.profile);
+  const stale = different && dirty && !sameProfile(p, profile);
   useEffect(() => {
     if (!stale && (different || baseline.revision !== revision)) {
       if (different) reset(profile);
@@ -145,10 +150,10 @@ export function ProfileForm({
           {numeric("activeMax", "Preferred active maximum · mg", "Upper end of your range.")}
         </div>
       </section>
-      <section>
+      <section className="personal-details">
         <h2>Personal details</h2>
         <p className="section-description">
-          These measurements are optional. Age and height do not change the caffeine estimate.
+          Optional. Only weight is used to show caffeine per kilogram.
         </p>
         <Choice
           label="Measurement units"
@@ -174,15 +179,15 @@ export function ProfileForm({
           }}
           options={[
             { value: "metric", label: "Metric · cm, kg" },
-            { value: "imperial", label: "Imperial · in, lb" },
+            { value: "imperial", label: "Imperial · ft, in, lb" },
           ]}
         />
-        <div className="form-grid three">
+        <div className="measurements" data-units={p.units}>
           {numeric("age", "Age · years", undefined, 0, 120)}
           {p.units === "metric" ? (
             numeric("height", "Height · cm")
           ) : (
-            <div className="form-grid two" key="height-imperial">
+            <>
               <Field
                 label="Height · feet"
                 type="number"
@@ -201,13 +206,9 @@ export function ProfileForm({
                 value={inches}
                 onChange={(e) => height(feet, e.target.value)}
               />
-            </div>
+            </>
           )}
-          {numeric(
-            "weight",
-            "Weight · " + (p.units === "metric" ? "kg" : "lb"),
-            "Enables the mg/kg display.",
-          )}
+          {numeric("weight", "Weight · " + (p.units === "metric" ? "kg" : "lb"))}
         </div>
       </section>
       <section>

@@ -1176,8 +1176,7 @@ td {
 .empty-state h3 {
   font-weight: 600;
 }
-.form-grid,
-.form-grid.two {
+.form-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
@@ -1223,13 +1222,51 @@ td {
   flex-direction: column;
   gap: 14px;
 }
-.form-grid.three,
 .weekly-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.form-grid .form-grid.two {
-  margin: 0;
-  gap: 8px;
+.personal-details {
+  container-type: inline-size;
+}
+.personal-details > .field,
+.measurements {
+  margin-block-start: 16px;
+}
+.measurements {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.measurements[data-units="imperial"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+/* Share label and input tracks even if one label wraps. */
+.measurements > .field {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 6px;
+}
+.measurements label {
+  align-self: end;
+}
+@container (width < 32rem) {
+  .measurements[data-units="imperial"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .measurements[data-units="imperial"] > :is(:first-child, :last-child) {
+    grid-column: 1 / -1;
+  }
+}
+@container (width < 24rem) {
+  .measurements {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (width < 15rem) {
+  .measurements[data-units="imperial"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .field label,
 .save-also {
@@ -1301,7 +1338,7 @@ td {
   opacity: 0;
   cursor: pointer;
 }
-.profile-form .form-grid + .field {
+.profile-form section > .form-grid + .field {
   margin-top: 14px;
 }
 .field-hint a {
@@ -1457,9 +1494,6 @@ td {
   }
   .header-actions {
     gap: 6px;
-  }
-  .form-grid.three {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .planner-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1761,7 +1795,6 @@ td {
   .planner-metrics,
   .weekly-grid,
   .form-grid,
-  .form-grid.three,
   .history-stats {
     gap: 10px;
   }
@@ -1776,8 +1809,7 @@ td {
     flex-direction: column;
     justify-content: space-between;
   }
-  .form-grid.three,
-  .profile-form .form-grid:not(.two) {
+  .profile-form .form-grid {
     grid-template-columns: 1fr;
   }
   .bar-list {
@@ -1885,7 +1917,7 @@ td {
   .welcome-actions [data-slot="button"] {
     width: 100%;
   }
-  .form-grid:not(.two) {
+  .form-grid {
     grid-template-columns: 1fr;
   }
   .today-heading > div {

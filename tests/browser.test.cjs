@@ -66,13 +66,13 @@ async function open(t, options = {}) {
     : { url: "", key: "" };
   let pulls = 0;
   const writes = [];
-  const owner = randomUUID();
+  const owner = options.journal?.owner ?? randomUUID();
   await ctx.route("**/*", async (route) => {
     const u = new URL(route.request().url());
     if (u.href === root + "api/config") return route.fulfill({ json: config });
     if (u.href.startsWith(root)) return route.continue();
     if (
-      (options.newAccount || options.failFirstSave) &&
+      (options.newAccount || options.failFirstSave || options.journal) &&
       u.origin === config.url &&
       u.pathname === "/rest/v1/rpc/save_journal_entry"
     ) {
@@ -88,13 +88,19 @@ async function open(t, options = {}) {
         kind: payload.record_kind,
         data: payload.record_data,
         deleted: payload.is_deleted,
-        revision: writes.length,
+        revision: options.journal ? (options.journal.profile?.revision ?? 1) + 1 : writes.length,
       };
+      if (options.journal) options.journal.profile = record;
       return route.fulfill({ json: { conflict: false, record } });
     }
     if (u.origin === config.url && u.pathname === "/rest/v1/records") {
       pulls++;
       await delay(250);
+      if (options.journal?.profile) {
+        const cursor = Number(u.searchParams.get("revision")?.split(".")[1]);
+        const profile = options.journal.profile;
+        return route.fulfill({ json: profile.revision > cursor ? [profile] : [] });
+      }
       if (options.newAccount) return route.fulfill({ json: [] });
       return route.fulfill({
         json: [
@@ -172,6 +178,69 @@ test("Returning user automatically gets the saved profile before setup", async (
     0,
     "Setup stayed open for an onboarded account",
   );
+});
+test("Measurement inputs align on desktop and keep feet and inches together on phones", async (t) => {
+  const { page } = await open(t);
+  await page.getByRole("tab", { name: "Settings" }).click();
+  const fields = page.locator(".measurements input");
+  const positions = () =>
+    fields.evaluateAll((nodes) => nodes.map((n) => Math.round(n.getBoundingClientRect().top)));
+  await page.setViewportSize({ width: 1360, height: 900 });
+  assert.equal(await fields.count(), 3);
+  assert.equal(new Set(await positions()).size, 1);
+  await page.getByRole("combobox", { name: "Measurement units" }).click();
+  await page.getByRole("option", { name: /Imperial/ }).click();
+  assert.equal(await fields.count(), 4);
+  for (const width of [1360, 961, 640]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(new Set(await positions()).size, 1);
+  }
+  await page.setViewportSize({ width: 320, height: 810 });
+  const [age, feet, inches, weight] = await positions();
+  assert.ok(age < feet && feet === inches && inches < weight);
+  assert.ok(await page.locator(".measurements").evaluate((el) => el.scrollWidth <= el.clientWidth));
+});
+test("Opening Settings on a second device pulls saved imperial measurements", async (t) => {
+  const journal = { owner: randomUUID() };
+  const options = { auth: true, session: true, journal };
+  const a = await open(t, options),
+    b = await open(t, options);
+  const synced = (page) => page.getByText("All changes saved", { exact: true }).waitFor();
+  await Promise.all([synced(a.page), synced(b.page)]);
+  const settings = (page) => page.getByRole("tab", { name: "Settings" }).click();
+  await settings(a.page);
+  await a.page.getByRole("combobox", { name: "Measurement units" }).click();
+  await a.page.getByRole("option", { name: /Imperial/ }).click();
+  const values = ["27", "5", "8", "164"];
+  for (const [index, value] of values.entries())
+    await a.page.locator(".measurements input").nth(index).fill(value);
+  await a.button("Save my preferences").click();
+  await a.page.waitForFunction(
+    () => document.querySelector(".status")?.textContent === "All changes saved",
+  );
+  assert.equal(journal.profile.data.height, 68);
+  await settings(b.page);
+  await b.page.getByLabel("Height · inches").waitFor();
+  assert.deepEqual(
+    await b.page.locator(".measurements input").evaluateAll((ns) => ns.map((n) => n.value)),
+    values,
+  );
+  // An old installation can have a second profile ID. A newer revision
+  // arriving under that ID must not unmount an in-progress draft.
+  const weight = b.page.getByLabel("Weight · lb");
+  await weight.fill("165");
+  journal.profile = {
+    ...journal.profile,
+    id: randomUUID(),
+    revision: journal.profile.revision + 1,
+    data: { ...journal.profile.data, weight: 168 },
+  };
+  await b.page.getByRole("button", { name: /Sync now .* pending/ }).click();
+  await b.button("Load saved values").waitFor();
+  assert.equal(await weight.inputValue(), "165");
+  await b.button("Load saved values").click();
+  assert.equal(await weight.inputValue(), "168");
+  assert.equal(b.writes.length, 0);
 });
 test("A callback with no local verifier offers a visible sign-in retry", async (t) => {
   const { page } = await open(t, { auth: true, query: "?code=local-test-only" });

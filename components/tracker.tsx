@@ -172,6 +172,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
   const weightKg = p.weight ? (p.units === "imperial" ? p.weight / 2.20462262 : p.weight) : null;
   const enabled = t.demo || !!t.user;
   useEffect(() => {
+    if (tab === "settings" && t.user && !t.conflict) void t.sync();
+  }, [tab, t.user, t.sync, t.conflict]);
+  useEffect(() => {
     const refresh = () => setNow(Date.now());
     const id = setInterval(refresh, 60000);
     document.addEventListener("visibilitychange", refresh);
@@ -1307,12 +1310,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     profile.
                   </p>
                 ) : enabled ? (
-                  <ProfileForm
-                    key={profileId ?? "new"}
-                    profile={p}
-                    revision={profileRevision}
-                    onSave={saveProfile}
-                  />
+                  <ProfileForm profile={p} revision={profileRevision} onSave={saveProfile} />
                 ) : (
                   <div className="empty-state">
                     <SlidersHorizontal />

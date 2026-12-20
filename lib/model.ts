@@ -47,7 +47,7 @@ export type State = {
   records: RecordRow[];
   pending: Mutation[];
   cursor: number;
-  rejected?: Mutation[];
+  rejected?: (Mutation & { rejectedAt?: number })[];
 };
 export const defaults = (): Profile => ({
   units: "metric",

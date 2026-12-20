@@ -161,7 +161,8 @@ test("Legacy journals without receipts upgrade in place and retry safely", async
     const sql = (name: string) =>
       readFile(new URL("../supabase/migrations/" + name, import.meta.url), "utf8");
     const base = await sql("001_caffeine.sql"),
-      owned = await sql("002_owned_sync.sql");
+      owned = await sql("002_owned_sync.sql"),
+      drift = await sql("003_clock_tolerance.sql");
     await db.exec(`
       create role anon; create role authenticated; create schema auth;
       create table auth.users(id uuid primary key);
@@ -185,7 +186,18 @@ test("Legacy journals without receipts upgrade in place and retry safely", async
     for (let i = 0; i < 2; i++) {
       await db.exec(base);
       await db.exec(owned);
+      await db.exec(drift);
+      await db.exec(drift);
     }
+    const validation = await db.query<{ accepted: boolean }>(`
+      select public.valid_record('caffeine',jsonb_build_object(
+        'name','Test','serving','cup','perServing',96,'quantity',1,
+        'at',now()+offset_s*interval '1 second')) as accepted
+      from (values (0),(164),(300),(301)) as t(offset_s) order by offset_s`);
+    assert.deepEqual(
+      validation.rows.map((r) => r.accepted),
+      [true, true, true, false],
+    );
     await db.exec("set role authenticated");
     await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
     assert.equal((await db.query("select * from records")).rows.length, 2);
@@ -221,6 +233,12 @@ test("Postgres: validation, RLS, idempotency, stale conflicts and deletion", asy
     );
     await db.exec(
       await readFile(new URL("../supabase/migrations/002_owned_sync.sql", import.meta.url), "utf8"),
+    );
+    await db.exec(
+      await readFile(
+        new URL("../supabase/migrations/003_clock_tolerance.sql", import.meta.url),
+        "utf8",
+      ),
     );
     const alice = crypto.randomUUID(),
       bob = crypto.randomUUID(),
@@ -426,12 +444,59 @@ test("sync isolates permanent validation errors, accepts later edits and stops o
   assert.equal(result.pending.length, 0);
   assert.equal(result.rejected?.[0].record.id, row.id);
   assert.equal(result.records[1].revision, 3);
-  await writeState(id, stageChanges(result, [row]));
+  await synchronize(client, id, () => {});
+  assert.equal(sent, 2, "routine sync must not replay a permanent rejection");
+  const retry = await synchronize(client, id, () => {}, undefined, true);
+  assert.equal(sent, 3);
+  assert.equal(retry.rejected?.[0].id, result.rejected?.[0].id);
+  await writeState(id, stageChanges(retry, [row]));
   current = crypto.randomUUID();
   await assert.rejects(
     synchronize(client, id, () => {}),
     /Session changed/,
   );
-  assert.equal(sent, 2);
+  assert.equal(sent, 3);
   assert.equal((await readState(id)).pending.length, 1);
+});
+test("legacy rejected drinks recover once under their original IDs and revisions", async () => {
+  const id = crypto.randomUUID();
+  const [legacy] = queueChange(EMPTY, { ...row, revision: 7 }).pending;
+  const invalid = {
+    ...legacy,
+    id: crypto.randomUUID(),
+    record: { ...row, id: crypto.randomUUID(), data: { ...drink, quantity: -1 } },
+  };
+  await writeState(id, {
+    ...EMPTY,
+    records: [legacy.record, invalid.record],
+    rejected: [legacy, invalid],
+  });
+  const query = {
+    select: () => query,
+    eq: () => query,
+    gt: () => query,
+    order: () => query,
+    limit: () => query,
+    abortSignal: async () => ({ data: [] }),
+  };
+  let writes = 0;
+  const client = {
+    auth: { getSession: async () => ({ data: { session: { user: { id } } } }) },
+    rpc: (_name: string, args: Record<string, unknown>) => ({
+      abortSignal: async () => {
+        writes++;
+        assert.equal(args.mutation_id, legacy.id);
+        assert.equal(args.expected_revision, 7);
+        assert.deepEqual(args.record_data, legacy.record.data);
+        return { data: { record: { ...legacy.record, revision: 8 } } };
+      },
+    }),
+    from: () => query,
+  } as unknown as Parameters<typeof synchronize>[0];
+  await synchronize(client, id, () => {});
+  const recovered = await synchronize(client, id, () => {});
+  assert.equal(writes, 1);
+  assert.equal(recovered.records[0].revision, 8);
+  assert.deepEqual(recovered.rejected, [invalid]);
+  assert.equal(recovered.pending.length, 0);
 });

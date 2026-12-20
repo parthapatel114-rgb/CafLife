@@ -72,12 +72,20 @@ async function open(t, options = {}) {
     if (u.href === root + "api/config") return route.fulfill({ json: config });
     if (u.href.startsWith(root)) return route.continue();
     if (
-      (options.newAccount || options.failFirstSave || options.journal) &&
+      (options.newAccount ||
+        options.failFirstSave ||
+        options.rejectFirstDrink ||
+        options.journal) &&
       u.origin === config.url &&
       u.pathname === "/rest/v1/rpc/save_journal_entry"
     ) {
       const payload = route.request().postDataJSON();
       writes.push(payload);
+      if (options.rejectFirstDrink && writes.length === 1)
+        return route.fulfill({
+          status: 400,
+          json: { code: "P0001", message: "Invalid record" },
+        });
       if (options.failFirstSave && writes.length === 1)
         return route.fulfill({
           status: 404,
@@ -388,6 +396,40 @@ test("New account first pulls, onboards, and saves a drink under the same owner"
       [owner, "caffeine"],
     ],
   );
+});
+test("Rejected drinks stay visible without interrupting later saves and Retry sync resends the original", async (t) => {
+  const { page, button, writes } = await open(t, {
+    auth: true,
+    session: true,
+    rejectFirstDrink: true,
+  });
+  const saved = page.getByText("All changes saved", { exact: true });
+  await saved.waitFor();
+  const log = async (name) => {
+    await button("Log drink").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByLabel("Serving size").fill("Cup");
+    await dialog.getByLabel("mg per serving").fill("90");
+    await button("Log only").click();
+    await page.locator(".journal-row").getByText(name).waitFor();
+  };
+  await log("First coffee");
+  const warning = page.getByRole("alert").filter({ hasText: "only on this device" });
+  await warning.waitFor();
+  await log("Second coffee");
+  await page.getByText("1 unsynced change", { exact: true }).waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].record_data.name, "Second coffee");
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await page.getByRole("button", { name: /Retry sync .* 1 pending/ }).click();
+  await saved.waitFor();
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes[2], writes[0]);
+  assert.equal(await warning.count(), 0);
+  await page.getByRole("tab", { name: "Today" }).click();
+  assert.equal(await page.locator(".journal-row").getByText("First coffee").count(), 1);
 });
 for (const recovery of ["reload", "manual retry", "automatic retry"]) {
   test("A missing receipt table preserves the queued drink through " + recovery, async (t) => {

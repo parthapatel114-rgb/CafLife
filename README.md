@@ -22,10 +22,11 @@ they are not saved across reloads.
 
 1. Create or use your Supabase project.
 2. On both new and legacy databases, run `supabase/migrations/001_caffeine.sql`
-   followed by `supabase/migrations/002_owned_sync.sql` before deploying the app.
-   Both scripts can be reapplied. Early databases can have a working read path
+   followed by `supabase/migrations/002_owned_sync.sql` and
+   `supabase/migrations/003_clock_tolerance.sql` before deploying the app.
+   All three scripts can be reapplied in order. Early databases can have a working read path
    and still lack the receipt table required for saves. If you already ran 002
-   on such a database, run both scripts in order. Existing journal rows stay
+   on such a database, run all three scripts in order. Existing journal rows stay
    intact. Older clients can still use the original functions.
 3. Enable Google under Supabase Authentication providers and configure its
    Google OAuth credentials. Use the callback URL shown by Supabase in Google.
@@ -92,8 +93,13 @@ databases without duplicate active profiles.
 If a save fails, keep the site's browser storage intact. Open the same journal
 and choose **Retry sync**. Pending edits reuse their original IDs. While the app
 is open it retries failed saves after 15 seconds and again after another minute.
-For a missing table or RPC, verify both migrations above, then retry. The status
+For a missing table or RPC, verify the migrations above, then retry. The status
 **All changes saved** means the queue is empty and the server pull succeeded.
+
+The database allows up to five minutes of device clock drift for caffeine and
+energy timestamps. The app still prevents future logs. Previously rejected
+valid logs retry once automatically after the upgrade. **Retry sync** resends
+remaining rejected changes with their original IDs and revision checks.
 
 The modeled peak of a single dose equals its label amount for every configured
 half-life. Version 1 profiles retain the legacy peakTime field for compatibility.

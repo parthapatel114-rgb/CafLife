@@ -172,11 +172,37 @@ export async function retainPending(id: string) {
     await writeState(id, { ...s, cursor: 0, records: s.records.filter((r) => ids.has(r.id)) });
   });
 }
+// Older builds permanently parked drinks rejected by the one-minute clock check.
+// Retry those once. Later rejections need an explicit retry or a fresh edit.
+function canRetry(m: NonNullable<State["rejected"]>[number], manual: boolean) {
+  const { kind, data } = m.record;
+  return (
+    manual ||
+    (m.rejectedAt === undefined &&
+      (kind === "caffeine" || kind === "energy") &&
+      validate(kind, data) &&
+      "at" in data &&
+      Date.parse(data.at) <= Date.now())
+  );
+}
+function requeueRejected(state: State, manual: boolean): State {
+  const pending = state.pending.slice();
+  const queued = new Set(pending.map((m) => m.record.id));
+  const rejected = state.rejected?.filter((m) => {
+    if (queued.has(m.record.id) || !canRetry(m, manual)) return true;
+    // Preserve the mutation ID for receipt lookup, and the expected revision for conflicts.
+    pending.push({ id: m.id, record: m.record, expected: m.expected });
+    queued.add(m.record.id);
+    return false;
+  });
+  return { ...state, pending, rejected };
+}
 export async function synchronize(
   client: SupabaseClient,
   owner: string,
   onProgress: (s: State) => void,
   signal: AbortSignal = new AbortController().signal,
+  retryRejected = false,
 ) {
   const check = async () => {
     signal.throwIfAborted();
@@ -197,6 +223,10 @@ export async function synchronize(
   // Serialize sync workers across tabs, without blocking local edits during network I/O.
   return navigator.locks.request("caffeine-sync-" + owner, { signal }, async () => {
     let s = await readState(owner);
+    if (s.rejected?.some((m) => canRetry(m, retryRejected))) {
+      await check();
+      s = await commit((current) => requeueRejected(current, retryRejected));
+    }
     const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(20000)]);
     while (s.pending.length) {
       const m = s.pending[0];
@@ -226,7 +256,7 @@ export async function synchronize(
           const pending = current.pending.slice(1);
           const rejected = pending.some((edit) => edit.record.id === m.record.id)
             ? current.rejected
-            : [...(current.rejected ?? []), m];
+            : [...(current.rejected ?? []), { ...m, rejectedAt: Date.now() }];
           return { ...current, pending, rejected };
         });
         continue;

@@ -176,6 +176,8 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     );
   const weightKg = p.weight ? (p.units === "imperial" ? p.weight / 2.20462262 : p.weight) : null;
   const enabled = t.demo || !!t.user;
+  const rejectedCount = t.state.rejected?.length ?? 0;
+  const unsyncedCount = t.state.pending.length + rejectedCount;
   useEffect(() => {
     if (tab === "settings" && t.user && !t.conflict) void t.sync();
   }, [tab, t.user, t.sync, t.conflict]);
@@ -712,7 +714,11 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                   Sign in again
                 </Button>
               ) : t.user ? (
-                <Button variant="outline" onClick={() => void t.sync()}>
+                <Button
+                  variant="outline"
+                  disabled={t.status === "Syncing"}
+                  onClick={() => void t.sync(true)}
+                >
                   Retry sync
                 </Button>
               ) : (
@@ -1321,9 +1327,14 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                   <div className="form-stack">
                     {t.user ? (
                       <>
-                        <Button variant="outline" onClick={() => void t.sync()}>
+                        <Button
+                          variant="outline"
+                          disabled={t.status === "Syncing"}
+                          onClick={() => void t.sync(true)}
+                        >
                           <RefreshCw />
-                          {t.error ? "Retry sync" : "Sync now"} · {t.state.pending.length} pending
+                          {t.error || rejectedCount ? "Retry sync" : "Sync now"} · {unsyncedCount}{" "}
+                          pending
                         </Button>
                         <Button variant="outline" onClick={requestLogout}>
                           <LogOut />
@@ -1378,8 +1389,9 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                     {!!t.state.rejected?.length && (
                       <>
                         <p role="alert">
-                          {t.state.rejected.length} unsaved changes. Edit these records to retry or
-                          export them for recovery.
+                          {rejectedCount === 1 ? "1 change is" : `${rejectedCount} changes are`}{" "}
+                          saved only on this device. Retry sync, edit the entry or export a recovery
+                          file.
                         </p>
                         <ul>
                           {t.state.rejected.map(({ record: r }) => (
@@ -1697,15 +1709,16 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
                 <>
                   <p>{t.user.email}</p>
                   <p className="small">
-                    {t.state.pending.length} pending changes on this device.
-                    {!!t.state.rejected?.length && " Check Settings for changes needing repair."}
+                    {unsyncedCount} pending {unsyncedCount === 1 ? "change" : "changes"} on this
+                    device.
+                    {!!t.state.rejected?.length && " Review unsynced changes in Settings."}
                   </p>
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || t.status === "Syncing"}
                     onClick={() =>
                       void run(async () => {
-                        const ok = await t.sync();
+                        const ok = await t.sync(true);
                         setMessage(
                           ok ? "All changes saved." : "Check the sync status before signing out.",
                         );

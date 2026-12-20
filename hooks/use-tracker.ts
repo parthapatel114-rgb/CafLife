@@ -42,69 +42,73 @@ export function useTracker() {
     stateRef.current = s;
     setState(s);
   }, []);
-  const sync = useCallback(async (): Promise<boolean> => {
-    const id = user?.id;
-    if (!client || !id || owner.current !== id) return false;
-    if (!navigator.onLine) {
-      setStatus("Offline");
-      return false;
-    }
-    if (activeSync.current) return activeSync.current;
-    const signal = controller.current.signal;
-    const run = async () => {
-      setStatus("Syncing");
-      setError("");
-      try {
-        const next = await synchronize(client, id, publish, signal);
-        if (signal.aborted) return false;
-        setConflict(null);
-        setLoaded(true);
-        if (next.rejected?.length) {
-          setStatus("Needs attention");
-          setError(
-            "Some changes need repair. Export the recovery file in Settings, then edit the affected entries.",
-          );
-          return false;
-        }
-        if (next.pending.length) {
-          setStatus("Pending changes");
-          return false;
-        }
-        setStatus("All changes saved");
-        return true;
-      } catch (e) {
-        if (signal.aborted) return false;
-        if (e instanceof Conflict) {
-          setConflict(e);
-          setStatus("Needs attention");
-        } else {
-          const code = e && typeof e === "object" && "code" in e ? String(e.code) : "";
-          if (!navigator.onLine) {
-            setStatus("Offline");
-          } else if (["42P01", "42883", "PGRST202", "PGRST205"].includes(code)) {
-            setStatus("Sync unavailable");
-            setError(
-              "CafLife’s sync service is unavailable. Changes are saved on this device. Retry later.",
-            );
-          } else if (
-            code === "PGRST301" ||
-            code === "PGRST303" ||
-            (e instanceof Error && e.message === "Session changed")
-          ) {
-            setStatus("Sign-in needed");
-            setError("Sign in again with the same Google account to sync your local changes.");
-          } else {
-            setStatus("Sync failed");
-            setError("Changes are saved on this device. Check your connection and retry sync.");
-          }
-        }
+  const sync = useCallback(
+    async (retryRejected = false): Promise<boolean> => {
+      const id = user?.id;
+      if (!client || !id || owner.current !== id) return false;
+      if (!navigator.onLine) {
+        setStatus("Offline");
         return false;
-      } finally {
-        if (!signal.aborted) activeSync.current = null;
       }
-    };
-    return (activeSync.current = run());
-  }, [client, user, publish]);
+      if (activeSync.current) return activeSync.current;
+      const signal = controller.current.signal;
+      const run = async () => {
+        setStatus("Syncing");
+        setError("");
+        try {
+          const previous = new Set(stateRef.current.rejected?.map((m) => m.id));
+          const next = await synchronize(client, id, publish, signal, retryRejected);
+          if (signal.aborted) return false;
+          setConflict(null);
+          setLoaded(true);
+          if (next.rejected?.length) {
+            const count = next.rejected.length;
+            setStatus(count === 1 ? "1 unsynced change" : `${count} unsynced changes`);
+            if (retryRejected || next.rejected.some((m) => !previous.has(m.id)))
+              setError("Some changes are saved only on this device. Review them in Settings.");
+            return false;
+          }
+          if (next.pending.length) {
+            setStatus("Pending changes");
+            return false;
+          }
+          setStatus("All changes saved");
+          return true;
+        } catch (e) {
+          if (signal.aborted) return false;
+          if (e instanceof Conflict) {
+            setConflict(e);
+            setStatus("Needs attention");
+          } else {
+            const code = e && typeof e === "object" && "code" in e ? String(e.code) : "";
+            if (!navigator.onLine) {
+              setStatus("Offline");
+            } else if (["42P01", "42883", "PGRST202", "PGRST205"].includes(code)) {
+              setStatus("Sync unavailable");
+              setError(
+                "CafLife’s sync service is unavailable. Changes are saved on this device. Retry later.",
+              );
+            } else if (
+              code === "PGRST301" ||
+              code === "PGRST303" ||
+              (e instanceof Error && e.message === "Session changed")
+            ) {
+              setStatus("Sign-in needed");
+              setError("Sign in again with the same Google account to sync your local changes.");
+            } else {
+              setStatus("Sync failed");
+              setError("Changes are saved on this device. Check your connection and retry sync.");
+            }
+          }
+          return false;
+        } finally {
+          if (!signal.aborted) activeSync.current = null;
+        }
+      };
+      return (activeSync.current = run());
+    },
+    [client, user, publish],
+  );
   useEffect(() => {
     let active = true,
       unsubscribe = () => {};

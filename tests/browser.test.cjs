@@ -296,6 +296,46 @@ test("A different calendar date from build time hydrates cleanly", async (t) => 
     [],
   );
 });
+test("Drink suggestions, size dropdown and custom edits update the logged amount", async (t) => {
+  const { page, button, errors } = await open(t, { time: "2030-01-01T16:00:00Z" });
+  await button("Log drink").click();
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Name", { exact: true }),
+    size = dialog.getByLabel("Serving size"),
+    dose = dialog.getByLabel("mg per serving");
+  await name.fill("Redbull");
+  assert.equal(await size.inputValue(), "8.4 fl oz / 250 mL");
+  assert.equal(await dose.inputValue(), "80");
+  await button("Show sizes").click();
+  await page.getByRole("option", { name: /16 fl oz .*151 mg/ }).click();
+  assert.equal(await dose.inputValue(), "151");
+  await name.fill("esp");
+  await page.getByRole("option", { name: /^Espresso/ }).click();
+  assert.equal(await dose.inputValue(), "63");
+  await size.click();
+  await page.getByRole("option", { name: /2 shots .*126 mg/ }).click();
+  assert.equal(await dose.inputValue(), "126");
+  await dialog.getByLabel("Servings", { exact: true }).fill("2");
+  await dialog.getByText("252 mg", { exact: true }).waitFor();
+  await button("Log only").click();
+  await page.locator(".journal-row").getByText("252 mg", { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+test("Planner accepts keyboard selection and never guesses an unlisted drink", async (t) => {
+  const { page, button } = await open(t);
+  await page.getByRole("tab", { name: "Planner" }).click();
+  await button("Custom drink").click();
+  const name = page.getByLabel("Name", { exact: true });
+  await name.fill("Cels");
+  await page.getByRole("option", { name: /Celsius/ }).waitFor();
+  await name.press("ArrowDown");
+  await name.press("Enter");
+  assert.equal(await page.getByLabel("Serving size").inputValue(), "12 fl oz / 355 mL");
+  assert.equal(await page.getByLabel("mg per serving").inputValue(), "200");
+  await name.fill("My mystery drink");
+  assert.equal(await page.getByLabel("mg per serving").inputValue(), "");
+  assert.equal(await button("I drank this").isDisabled(), true);
+});
 test("Custom drinks can be logged without creating a favorite on a narrow screen", async (t) => {
   const { page, button } = await open(t, { time: "2030-01-01T16:00:00Z" });
   await button("Log drink").click();

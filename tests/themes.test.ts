@@ -22,6 +22,16 @@ test("both built-ins have readable text, chart colors and primary actions", () =
     assert.deepEqual(issues, []);
     assert.ok(ratio(vars.primary, vars.on) >= 4.5);
     assert.ok(ratio(vars.control, vars.background) >= 3);
+    assert.equal(
+      new Set([vars.paper, vars.background, vars.panel, vars.field, vars.selected]).size,
+      5,
+    );
+    for (const shade of [vars.panel, vars.field, vars.selected]) {
+      assert.ok(ratio(vars.foreground, shade) >= 4.5);
+      assert.ok(ratio(vars.quiet, shade) >= 4.5);
+      assert.ok(ratio(vars.primary, shade) >= 4.5);
+    }
+    assert.ok(ratio(vars.control, vars.field) >= 3);
     assert.deepEqual(decode(b), b);
   }
 });

@@ -144,16 +144,16 @@ div:has(> [data-slot="select-content"]) {
   --radius-sm: 8px;
 }
 :root {
-  --paper: #faf8f5;
+  --paper: #f5f1eb;
   --background: #fff;
   --foreground: #281e19;
-  --muted-foreground: #706259;
-  --border: #e8e1da;
+  --muted-foreground: #675950;
+  --border: #dfd5ca;
   --primary: #71432c;
   --primary-foreground: white;
   --secondary: #f5efea;
   --muted: #eee9e5;
-  --chart: #955c37;
+  --chart: #32746b;
   --gold: #924e0c;
   --danger: #ab3025;
   --good: #346549;
@@ -587,7 +587,7 @@ input[type="range"] {
 }
 .drink-options button[aria-pressed="true"],
 .quick-preset-row button[aria-pressed="true"] {
-  background: var(--secondary);
+  background: var(--selected, var(--secondary));
   border-color: var(--primary);
   box-shadow: inset 0 0 0 1px var(--primary);
 }
@@ -676,7 +676,7 @@ input[type="range"] {
   display: flex;
   justify-content: center;
   flex-direction: column;
-  background: linear-gradient(104deg, var(--background), var(--fog));
+  background: var(--panel, var(--paper));
   border-radius: 0 23px 23px 0;
   padding: 0 34px;
   position: relative;
@@ -712,7 +712,7 @@ input[type="range"] {
   color: var(--muted-foreground);
 }
 .facts .stat-label svg {
-  color: var(--muted-foreground);
+  color: var(--primary);
 }
 .facts .warning {
   color: var(--gold);
@@ -1182,9 +1182,9 @@ td {
   margin-bottom: 6px;
 }
 .scenario-dose {
-  margin: 18px 0;
+  margin: 10px 0;
   padding: 14px;
-  background: var(--fog);
+  background: var(--panel, var(--paper));
   border-radius: 12px;
   color: var(--foreground);
 }
@@ -1281,7 +1281,7 @@ td {
   min-width: 0;
   min-height: 46px;
   padding: 10px 12px;
-  background: var(--background);
+  background: var(--field, var(--background));
   border: 1px solid var(--control);
   border-radius: 10px;
   font-size: 1rem;
@@ -1361,6 +1361,60 @@ td {
 .drink-form,
 .drink-form .form-grid {
   gap: 10px;
+}
+.drink-details .serving-field {
+  grid-column: 1 / -1;
+}
+.lookup-control {
+  position: relative;
+}
+.serving-field input {
+  padding-inline-end: 46px;
+}
+.lookup-control button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+}
+.lookup-position {
+  z-index: 120;
+}
+.lookup-menu {
+  width: min(var(--available-width),max(260px,var(--anchor-width)));
+  max-height: min(284px,var(--available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--background);
+  color: var(--foreground);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  padding: 4px;
+  box-shadow: 0 8px 24px #180d0721;
+}
+.lookup-menu[data-empty] {
+  display: none;
+}
+.lookup-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  cursor: pointer;
+  min-height: 44px;
+  font-size: 0.9rem;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.lookup-item small {
+  flex: none;
+}
+.lookup-item[data-highlighted] {
+  background: var(--selected);
 }
 .install-steps {
   line-height: 1.6;
@@ -1457,8 +1511,8 @@ td {
   .bottom-nav [data-slot="tabs-trigger"]:not([data-active]):hover,
   .quick-list button:hover,
   .bar-list button:hover,
-  .drink-options button:hover,
-  .quick-preset-row button:hover,
+  .drink-options button:not([aria-pressed="true"]):hover,
+  .quick-preset-row button:not([aria-pressed="true"]):hover,
   .curve-markers button:hover {
     background: var(--fog);
     color: var(--foreground);
@@ -1643,7 +1697,6 @@ td {
   .facts {
     flex-direction: row;
     align-items: stretch;
-    background: var(--background);
     padding: 0;
     border-top: 1px solid var(--border);
     border-radius: 0 0 22px 22px;

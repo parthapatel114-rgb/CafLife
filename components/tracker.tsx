@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Progress } from "@/components/ui/progress";
 import { Field, Choice } from "./fields";
+import { DrinkName, ServingSize, ServingHint } from "./drink-lookup";
+import { drinkMatches } from "@/lib/servings";
 import { Appearance, ThemeSwitch, useThemes } from "./appearance";
 import { Wordmark, DrinkIcon } from "./coffee-art";
 import { Welcome } from "./welcome";
@@ -80,7 +82,7 @@ function fromFavorite(item: Favorite): Favorite {
 }
 const newDrink = (): Caffeine => ({
   name: "",
-  perServing: 0,
+  perServing: NaN,
   quantity: 1,
   serving: "",
   category: "Coffee",
@@ -158,6 +160,10 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
       entries: coffeeRows.map((row) => row.data as Caffeine),
     };
   }, [t.state.records]);
+  const drinks = useMemo(
+    () => drinkMatches(uniqueFavorites.map((r) => r.data as Favorite)),
+    [uniqueFavorites],
+  );
   const totalsByDay = useMemo(() => dailyTotals(entries, p.timezone), [entries, p.timezone]);
   const today = dayKey(now, p.timezone),
     current = amountAt(entries, now, p.halfLife),
@@ -281,7 +287,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     return true;
   };
   const saveDrink = async () => {
-    if (!validate("caffeine", drink))
+    if (!validate("caffeine", drink) || !drink.serving.trim())
       throw new Error("Enter a name, a valid dose, serving quantity, and time.");
     await t.change("caffeine", drink, editing, false, editRevision);
     setModal(null);
@@ -551,39 +557,27 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
     });
   const drinkFields = (value: Caffeine, set: (v: Caffeine) => void, planning = false) => (
     <>
-      <Choice
-        label="Drink type"
-        value={value.category ?? "Other"}
-        onChange={(category) =>
-          set({
-            ...value,
-            category: category as DrinkCategory,
-            preset: undefined,
-          })
-        }
-        options={[
-          { value: "Coffee", label: "Coffee" },
-          { value: "Tea", label: "Tea" },
-          { value: "Energy drink", label: "Energy drink" },
-          { value: "Soda", label: "Soda" },
-          { value: "Other", label: "Other" },
-        ]}
-      />
-      <div className="form-grid">
-        <Field
-          label="Name"
-          required
-          maxLength={120}
-          value={value.name}
-          onChange={(e) => set({ ...value, preset: undefined, name: e.target.value })}
+      <div className="form-grid drink-details">
+        <DrinkName value={value} set={set} drinks={drinks} />
+        <Choice
+          label="Drink type"
+          value={value.category ?? "Other"}
+          onChange={(category) =>
+            set({
+              ...value,
+              category: category as DrinkCategory,
+              preset: undefined,
+            })
+          }
+          options={[
+            { value: "Coffee", label: "Coffee" },
+            { value: "Tea", label: "Tea" },
+            { value: "Energy drink", label: "Energy drink" },
+            { value: "Soda", label: "Soda" },
+            { value: "Other", label: "Other" },
+          ]}
         />
-        <Field
-          label="Serving size"
-          required
-          maxLength={120}
-          value={value.serving}
-          onChange={(e) => set({ ...value, preset: undefined, serving: e.target.value })}
-        />
+        <ServingSize value={value} set={set} drinks={drinks} />
         <Field
           label="mg per serving"
           type="number"
@@ -617,18 +611,7 @@ function Journal({ t }: { t: ReturnType<typeof useTracker> }) {
         />
       </div>
       {timeField(value, set, planning)}
-      <p className="field-hint">
-        Presets are estimates. Check the label.{" "}
-        {presets.find((x) => x.id === value.preset)?.source && (
-          <a
-            href={presets.find((x) => x.id === value.preset)?.source}
-            target="_blank"
-            rel="noreferrer"
-          >
-            View source ↗
-          </a>
-        )}
-      </p>
+      <ServingHint value={value} drinks={drinks} />
     </>
   );
   return (

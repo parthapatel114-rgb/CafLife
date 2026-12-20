@@ -23,15 +23,15 @@ export const builtins: Theme[] = [
     name: "White coffee",
     mode: "light",
     colors: {
-      background: "#faf8f5",
+      background: "#f5f1eb",
       surface: "#ffffff",
-      border: "#e8e1da",
+      border: "#dfd5ca",
       text: "#281e19",
-      textMuted: "#706259",
+      textMuted: "#675950",
       accent: "#71432c",
       bold: "#39261d",
-      italic: "#955c37",
-      code: "#885134",
+      italic: "#32746b",
+      code: "#a84d23",
       error: "#ab3025",
       success: "#346549",
       warning: "#924e0c",
@@ -41,15 +41,15 @@ export const builtins: Theme[] = [
     name: "Dark espresso",
     mode: "dark",
     colors: {
-      background: "#1a1411",
-      surface: "#251e1a",
-      border: "#42362e",
+      background: "#171413",
+      surface: "#292320",
+      border: "#51443c",
       text: "#fff9f1",
-      textMuted: "#c9b8aa",
+      textMuted: "#d6c8ba",
       accent: "#eabe95",
       bold: "#ffebd6",
-      italic: "#d8a47e",
-      code: "#f2bd8c",
+      italic: "#86c9b5",
+      code: "#ffb176",
       error: "#ffa096",
       success: "#a4d8ad",
       warning: "#ffc46f",
@@ -149,9 +149,19 @@ export function palette(v: Theme) {
   const c = v.colors;
   const issues: ColorKey[] = [],
     bg = [c.background, c.surface];
-  const wash = mix(c.surface, c.accent, 0.085),
-    track = mix(c.surface, c.text, 0.085),
-    fog = mix(c.surface, c.background, 0.55);
+  const wash = mix(c.surface, c.accent, 0.16),
+    track = mix(c.surface, c.text, 0.105),
+    fog = mix(c.surface, c.background, 0.7);
+  // Let derived tints back off when a custom palette has little contrast to spare.
+  const tint = (target: string, amount: number, inks: string[]) => {
+    for (let t = amount; t > 0; t -= 0.01) {
+      const shade = mix(c.surface, target, t);
+      if (inks.every((ink) => ratio(ink, shade) >= 4.5)) return shade;
+    }
+    return c.surface;
+  };
+  const panel = tint(c.accent, 0.095, [c.text, c.textMuted, c.bold, c.warning, c.error, c.accent]);
+  const field = tint(c.background, 0.65, [c.text, c.textMuted]);
   let unfixable = false;
   const tc = { ...c };
   for (const k of keys.slice(3)) {
@@ -163,10 +173,13 @@ export function palette(v: Theme) {
     else unfixable = true;
   }
   const on = ratio(c.accent, "#ffffff") >= 4.5 ? "#ffffff" : "#100b07";
-  const edge = tune(mix(c.surface, c.text, 0.5), [...bg, track], 3) || c.text;
+  const edge = tune(mix(c.surface, c.text, 0.5), [...bg, track, field], 3) || c.text;
   const vars = {
     "danger-ink": ratio(c.error, "#ffffff") >= 4.5 ? "#ffffff" : "#000000",
     background: c.surface,
+    panel,
+    field,
+    selected: tint(c.accent, 0.18, [c.text, c.accent, c.textMuted]),
     foreground: c.text,
     "muted-foreground": c.textMuted,
     primary: c.accent,
